@@ -32,11 +32,14 @@ OWNER_TG = os.getenv("OWNER_TG", "").strip()
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
-USE_CODE = os.getenv("USE_CODE", "1") == "1"
-MIN_DELAY = int(os.getenv("MIN_DELAY", "90"))
-MAX_DELAY = int(os.getenv("MAX_DELAY", "240"))
 DAILY_CAP = int(os.getenv("DAILY_CAP", "20"))
-AUTOSTART = os.getenv("AUTOSTART", "1") == "1"
+
+# Задержки теперь можно менять в боте
+DEFAULT_MIN_DELAY = 180  # 3 минуты
+DEFAULT_MAX_DELAY = 360  # 6 минут
+
+# Отключаем автостарт (теперь только по кнопке)
+AUTOSTART = False 
 
 if not BOT_TOKEN:
     raise SystemExit("BOT_TOKEN не задан (secret BOT_TOKEN)")
@@ -89,12 +92,30 @@ CREATE TABLE IF NOT EXISTS counters(
   n INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(account_id, day)
 );
+CREATE TABLE IF NOT EXISTS settings(
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
 """
 
 async def db_init():
     async with aiosqlite.connect(DB_PATH) as c:
         await c.executescript(SCHEMA)
         await c.execute("UPDATE targets SET status='new' WHERE status='inflight'")
+        # Инициализация задержек
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('min_delay', ?)", (str(DEFAULT_MIN_DELAY),))
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('max_delay', ?)", (str(DEFAULT_MAX_DELAY),))
+        await c.commit()
+
+async def get_setting(key, default):
+    async with aiosqlite.connect(DB_PATH) as c:
+        cur = await c.execute("SELECT value FROM settings WHERE key=?", (key,))
+        row = await cur.fetchone()
+        return int(row[0]) if row else default
+
+async def set_setting(key, value):
+    async with aiosqlite.connect(DB_PATH) as c:
+        await c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (key, str(value)))
         await c.commit()
 
 async def add_account(owner_id, site, login, password, proxy=None):
@@ -214,7 +235,7 @@ async def get_stats():
             out[name] = (await cur.fetchone())[0]
         return out
 
-# ---------------- тексты ----------------
+# ---------------- тексты (Живые и человечные) ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
 
@@ -231,27 +252,23 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
+# Убрали шаблонность, сделали похожим на живого покупателя
 TEMPLATES = [
-    "{Здравствуйте|Добрый день|Приветствую}! {Подскажите|Уточню|Спрошу}, объявление «%TITLE%» ещё актуально?",
-    "Добрый день! {Увидел|Нашёл|Заметил} ваше объявление «%TITLE%». {Ещё продаёте|Актуально|В силе}?",
-    "{Приветствую|Здравствуйте}! По объявлению «%TITLE%» — {вы продавец|вы хозяин объявления}?",
-    "Здравствуйте! {Интересует|Заинтересовало} «%TITLE%». {Оно ещё есть|Ещё актуально}?",
-    "{Добрый день|Здравствуйте}! {Пишу|Обращаюсь} по объявлению «%TITLE%» — {подскажете|расскажете} пару деталей?",
-    "Здравствуйте! Ваше объявление «%TITLE%» {смотрел|видел}. {Ещё рассматриваете продажу|Ещё актуально}?",
-    "{Добрый день|Здравствуйте}! {Наткнулся|Набрёл} на «%TITLE%» — {товар ещё в наличии|ещё не продали}?",
+    "Здравствуйте! Подскажите, объявление «%TITLE%» ещё актуально?",
+    "Добрый день! Увидел ваше объявление «%TITLE%». Ещё продаёте?",
+    "Приветствую! По объявлению «%TITLE%» — вы продавец?",
+    "Здравствуйте! Интересует «%TITLE%». Оно ещё есть в наличии?",
+    "Добрый день! Пишу по объявлению «%TITLE%» — подскажете пару деталей?",
+    "Здравствуйте! Ваше объявление «%TITLE%» смотрел. Ещё рассматриваете продажу?",
 ]
 CTA = [
-    "Если да — {напишите|черкните|скиньте сообщение} мне в телеграм: %TG%",
-    "Мне {удобнее|проще} в тг: %TG% — {напишите|напишите пожалуйста} туда.",
+    "Если да, напишите мне в телеграм: %TG%",
+    "Мне удобнее в тг: %TG% — напишите туда.",
     "Связь через телеграм: %TG%",
     "Дальше удобнее в телеграме — %TG%",
-    "{Напишите|Отпишите} в тг, я там быстрее отвечу: %TG%",
+    "Напишите в тг, я там быстрее отвечу: %TG%",
 ]
-TAILS = ["Спасибо!", "Буду ждать.", "Заранее спасибо.", "Ответьте, пожалуйста.", "Спасибо за ответ."]
-ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-
-def new_code():
-    return "".join(random.choice(ALPH) for _ in range(4))
+TAILS = ["Спасибо!", "Буду ждать.", "Заранее спасибо.", "Ответьте, пожалуйста."]
 
 def text_hash(text):
     norm = re.sub(r"\s+", " ", text.lower()).strip()
@@ -267,17 +284,11 @@ async def make_message(target):
     title = target["title"] or "ваше объявление"
     for _ in range(40):
         text = render_message(title)
-        code = None
-        if USE_CODE:
-            code = new_code()
-            tail = random.choice(["напишите его", "укажите его"])
-            text += f"\n\nКод: {code} ({tail} в первом сообщении)"
         h = text_hash(text)
         if not await text_used(h):
-            return text, code, h
-    code = new_code()
-    text = f"{render_message(title)}\n\n[{code}]"
-    return text, code, text_hash(text)
+            return text, None, h # Код больше не генерируем
+    text = render_message(title)
+    return text, None, text_hash(text)
 
 # ---------------- площадка ----------------
 SITES = {
@@ -290,23 +301,13 @@ SITES = {
         "logged_markers": ["выйти", "мой профиль", "мои объявления"],
         "page_param": "?page=",
         "chat_btn": [
-            'button.post-mobile__send-msg',  # Точный класс кнопки с мобильной версии
+            'button.post-mobile__send-msg',
             'button:has-text("Написать сообщение")',
             'button:has-text("Отправить сообщение")'
         ],
-        "input": [
-            '#inputMessage',  # Точный ID поля ввода из попапа
-            'textarea.send-message-popup__field',
-            'textarea'
-        ],
-        "send": [
-            '#submitMessage',  # Точный ID кнопки отправки
-            'button:has-text("Отправить")'
-        ],
-        "sent_marker": [
-            'text=Сообщение отправлено',
-            '.send-message-popup__success'
-        ],
+        "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea'],
+        "send": ['#submitMessage', 'button:has-text("Отправить")'],
+        "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
     },
 }
 
@@ -490,7 +491,6 @@ class SiteAdapter:
             await btn.click()
             await asyncio.sleep(random.uniform(1.5, 3.0))
             
-            # Ждем появления поля ввода
             box = await first_visible(p, self.cfg["input"], 10000)
             if box is None:
                 return False
@@ -499,13 +499,11 @@ class SiteAdapter:
             await p.keyboard.type(text, delay=random.randint(20, 60))
             await asyncio.sleep(random.uniform(1.0, 2.0))
             
-            # Кнопка "Отправить" может быть disabled, пока не введен текст, поэтому ждем
             send_btn = await first_visible(p, self.cfg["send"], 5000)
             if send_btn:
-                # Проверяем, не заблокирована ли кнопка
                 is_disabled = await send_btn.is_disabled()
                 if is_disabled:
-                    await p.keyboard.press("Space") # Триггерим событие
+                    await p.keyboard.press("Space")
                     await asyncio.sleep(0.5)
                 await send_btn.click()
             else:
@@ -513,7 +511,6 @@ class SiteAdapter:
                 
             await asyncio.sleep(random.uniform(2.0, 4.0))
             
-            # Проверка на успешную отправку (ищем текст "Сообщение отправлено" или зеленую галочку)
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0:
                     return True
@@ -584,9 +581,13 @@ async def account_loop(acc_id, stop, notify=None):
                         await log(f"✅ УСПЕХ! Сообщение отправлено.\nТовар: {t['title'][:30]}\nСегодня: {n}/{acc['daily_cap']}")
                     else:
                         await mark_target(t["id"], "failed")
-                        await log(f"⚠️ Не удалось отправить (кнопка не найдена или таймаут).")
+                        await log(f"⚠️ Не удалось отправить.")
                     
-                    delay = random.uniform(MIN_DELAY, MAX_DELAY)
+                    # Получаем задержки из настроек
+                    min_d = await get_setting("min_delay", DEFAULT_MIN_DELAY)
+                    max_d = await get_setting("max_delay", DEFAULT_MAX_DELAY)
+                    delay = random.uniform(min_d, max_d)
+                    
                     await log(f"Пауза {int(delay)} сек. перед следующим...")
                     await asyncio.sleep(delay)
                     
@@ -630,9 +631,18 @@ def menu():
     kb.button(text="🎯 Добавить цели", callback_data="tgt:add")
     kb.button(text="▶️ Старт", callback_data="run")
     kb.button(text="⏸ Стоп", callback_data="stop")
+    kb.button(text="⚙️ Настройки", callback_data="settings")
     kb.button(text="📊 Статистика", callback_data="stats")
     kb.button(text="🔁 Повторить ошибки", callback_data="retry")
     kb.adjust(2)
+    return kb.as_markup()
+
+def settings_menu():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Изменить паузу (Мин)", callback_data="set_min")
+    kb.button(text="Изменить паузу (Макс)", callback_data="set_max")
+    kb.button(text="🔙 Назад", callback_data="back_to_menu")
+    kb.adjust(1)
     return kb.as_markup()
 
 def notify_for(user_id):
@@ -651,6 +661,10 @@ class AddTgt(StatesGroup):
     site = State()
     data = State()
 
+class SettingsStates(StatesGroup):
+    min_delay = State()
+    max_delay = State()
+
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
@@ -659,10 +673,55 @@ async def start(m: Message, state: FSMContext):
         "Рассылка по объявлениям Leboard.\n\n"
         "1) ➕ Аккаунт — почта и пароль от аккаунта площадки\n"
         "2) 🎯 Добавить цели — ссылка на категорию/город\n"
-        "3) ▶️ Старт (если автостарт выключен)\n\n"
-        f"В текстах будет: <b>{tg or 'не задано — заполни секрет OWNER_TG'}</b>\n"
-        "Каждому продавцу одно сообщение, тексты всегда разные.",
+        "3) ⚙️ Настройки — изменить паузы между сообщениями\n"
+        "4) ▶️ Старт\n\n"
+        f"В текстах будет: <b>{tg or 'не задано'}</b>\n"
+        "Бот больше не пишет коды, тексты живые.",
         reply_markup=menu())
+
+@router.callback_query(F.data == "back_to_menu")
+async def back_to_menu(c: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await c.message.edit_text("Главное меню:", reply_markup=menu())
+
+@router.callback_query(F.data == "settings")
+async def settings_menu_handler(c: CallbackQuery):
+    min_d = await get_setting("min_delay", DEFAULT_MIN_DELAY)
+    max_d = await get_setting("max_delay", DEFAULT_MAX_DELAY)
+    await c.message.edit_text(
+        f"⚙️ <b>Настройки задержек</b>\n\n"
+        f"Текущая мин. пауза: <b>{min_d} сек</b>\n"
+        f"Текущая макс. пауза: <b>{max_d} сек</b>\n\n"
+        f"Внимание: чтобы бот не улетел в бан, ставьте паузу не менее 120 секунд.",
+        reply_markup=settings_menu())
+
+@router.callback_query(F.data == "set_min")
+async def set_min_handler(c: CallbackQuery, state: FSMContext):
+    await state.set_state(SettingsStates.min_delay)
+    await c.message.edit_text("Введите минимальную паузу в секундах (например, 120):")
+
+@router.message(SettingsStates.min_delay)
+async def process_min_delay(m: Message, state: FSMContext):
+    if not m.text.isdigit():
+        await m.answer("Пожалуйста, введите число.")
+        return
+    await set_setting("min_delay", m.text)
+    await state.clear()
+    await m.answer(f"Мин. пауза установлена: {m.text} сек.", reply_markup=menu())
+
+@router.callback_query(F.data == "set_max")
+async def set_max_handler(c: CallbackQuery, state: FSMContext):
+    await state.set_state(SettingsStates.max_delay)
+    await c.message.edit_text("Введите максимальную паузу в секундах (например, 300):")
+
+@router.message(SettingsStates.max_delay)
+async def process_max_delay(m: Message, state: FSMContext):
+    if not m.text.isdigit():
+        await m.answer("Пожалуйста, введите число.")
+        return
+    await set_setting("max_delay", m.text)
+    await state.clear()
+    await m.answer(f"Макс. пауза установлена: {m.text} сек.", reply_markup=menu())
 
 @router.message(Command("cancel"))
 async def cancel(m: Message, state: FSMContext):
@@ -710,7 +769,7 @@ async def acc_proxy(m: Message, state: FSMContext):
         return
     acc_id = await add_account(m.from_user.id, d["site"], d["login"], d["password"], proxy)
     await state.clear()
-    await m.answer(f"Аккаунт #{acc_id} добавлен. Жми ▶️ Старт (или жди автостарта).", reply_markup=menu())
+    await m.answer(f"Аккаунт #{acc_id} добавлен. Жми ▶️ Старт.", reply_markup=menu())
 
 @router.callback_query(F.data == "acc:list")
 async def acc_list(c: CallbackQuery):
@@ -816,20 +875,14 @@ async def retry(c: CallbackQuery):
     await c.message.edit_text(f"Возвращено в очередь: {n}", reply_markup=menu())
 
 async def autostart():
-    if not AUTOSTART:
-        return
-    for a in await all_accounts():
-        if a["id"] in TASKS:
-            continue
-        stop = asyncio.Event()
-        STOPS[a["id"]] = stop
-        TASKS[a["id"]] = asyncio.create_task(account_loop(a["id"], stop, notify_for(a["owner_id"])))
+    # Автостарт отключен, функция пустая
+    pass
 
 async def main():
     await db_init()
     await resolve_owner_tg()
     await autostart()
-    logging.info("bot started, OWNER_TG=%s, AUTOSTART=%s", OWNER_TG or "(пусто)", AUTOSTART)
+    logging.info("bot started, OWNER_TG=%s, AUTOSTART=False", OWNER_TG or "(пусто)")
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(router)
     await dp.start_polling(bot)

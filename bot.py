@@ -30,8 +30,6 @@ OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip()
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
-
-# Убрали жесткий лимит 20, теперь он тянется из env (по умолчанию 1000)
 DAILY_CAP = int(os.getenv("DAILY_CAP", "1000"))
 DEFAULT_MIN_DELAY = int(os.getenv("MIN_DELAY", "60"))
 DEFAULT_MAX_DELAY = int(os.getenv("MAX_DELAY", "120"))
@@ -149,7 +147,6 @@ async def claim_next_target(site):
         c.row_factory = aiosqlite.Row
         gender_filter = await get_setting("gender_filter", "any")
         
-        # ЖЕЛЕЗНАЯ ПРОВЕРКА: берем только тех, кому еще НЕ ПИСАЛИ
         query = """
             SELECT id FROM targets 
             WHERE site=? AND status='new' AND attempts<3 
@@ -167,7 +164,6 @@ async def claim_next_target(site):
         row = await cur.fetchone()
         if not row: return None
         
-        # Бронируем цель
         cur = await c.execute("UPDATE targets SET status='inflight', attempts=attempts+1 WHERE id=? AND status='new'", (row["id"],))
         await c.commit()
         if cur.rowcount != 1: return None
@@ -234,7 +230,6 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
-# ЖИВЫЕ ШАБЛОНЫ (от лица девушки-покупателя)
 TEMPLATES = [
     "{Добрый день|Здравствуйте}! {Извините за беспокойство|Простите, что отвлекаю}, «%TITLE%» ещё {актуально|в силе|продается}?",
     "{Здравствуйте|Привет}! {Увидела|Заметила} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии}? {Простите, если не вовремя|Извините за беспокойство}.",
@@ -428,7 +423,7 @@ class SiteAdapter:
                     }
                 """)
                 await asyncio.sleep(1)
-            except Exception as e: print(f"[DEBUG] Ошибка при открытии попапа: {e}")
+            except Exception: pass
 
         login = await first_visible(self.page, self.cfg["login_fields"], 15000)
         if not login: raise RuntimeError("login: не нашёл поле почты")
@@ -440,14 +435,19 @@ class SiteAdapter:
         if not pwd: raise RuntimeError("login: не нашёл поле пароля")
         await pwd.click()
         await self.page.keyboard.type(acc_password(self.acc), delay=30)
+        
         btn = await first_visible(self.page, self.cfg["submit"], 5000)
-        if btn: await btn.click()
-        else: await self.page.keyboard.press("Enter")
+        if btn: 
+            await btn.click()
+        else: 
+            await self.page.keyboard.press("Enter")
 
-        await asyncio.sleep(random.uniform(3, 6))
+        await asyncio.sleep(5) 
+        
         if not await self.is_logged():
             await set_account(self.acc["id"], status="bad_pass")
-            raise RuntimeError("bad_pass: не удалось войти")
+            raise RuntimeError("bad_pass: не удалось войти (возможно, капча или неверный пароль)")
+            
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
     async def collect(self, url_or_path, max_pages=5):
@@ -591,8 +591,12 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await update_status("🔄 Пытаюсь авторизоваться...")
                     try:
-                        await ad.login()
+                        await asyncio.wait_for(ad.login(), timeout=120) # ЖЕСТКИЙ ТАЙМАУТ НА ЛОГИН
                         await update_status("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку...")
+                    except asyncio.TimeoutError:
+                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за 2 минуты. Возможно, капча.")
+                        await asyncio.sleep(60)
+                        continue
                     except Exception as e:
                         await update_status(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
                         await asyncio.sleep(300)
@@ -624,9 +628,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     await update_status(status_text)
                     
                     try:
-                        ok = await ad.send(t, text_msg)
-                    except Exception:
+                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=60) # ТАЙМАУТ НА ОТПРАВКУ
+                    except asyncio.TimeoutError:
                         ok = False
+                        await update_status("❌ ТАЙМАУТ при отправке сообщения.")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text_msg, h)

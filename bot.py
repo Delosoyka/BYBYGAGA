@@ -258,22 +258,16 @@ SITES = {
         "base": "https://leboard.ru",
         "login_url": "https://leboard.ru/",
         "login_fields": [
-            'input[name="email"]',
-            'input.inpTxt[name="email"]',
-            '#landing-login-popup input[name="email"]',
-            'form[data-component="auth-form"] input[name="email"]'
+            'form[action="/auth/login"] input[name="email"]',
+            '#landing-login-popup input[name="email"]'
         ],
         "pass_fields": [
-            'input[name="password"]',
-            'input[type="password"]',
-            '#landing-login-popup input[name="password"]',
-            'form[data-component="auth-form"] input[name="password"]'
+            'form[action="/auth/login"] input[name="password"]',
+            '#landing-login-popup input[name="password"]'
         ],
         "submit": [
-            'input[name="go-login"]',
-            'input[type="submit"][value="Войти"]',
-            'input.btn.blue[value="Войти"]',
-            '#landing-login-popup input[type="submit"]'
+            'form[action="/auth/login"] input[name="go-login"]',
+            'input[type="submit"][value="Войти"]'
         ],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
@@ -452,32 +446,19 @@ class SiteAdapter:
         await self.page.goto(self.cfg["login_url"], wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(random.uniform(2, 4))
 
-        # Leboard: открываем попап входа (span с data-event="click:login")
+        # ПРИНУДИТЕЛЬНО открываем попап входа, убирая display: none
         if self.acc["site"] == "leboard":
-            for sel in [
-                'a.main-head__enter-btn',
-                'span:has-text("Войти")',
-                'a[data-event="click:login"]',
-                'span[data-event="click:login"]',
-            ]:
-                try:
-                    btn = self.page.locator(sel).first
-                    if await btn.is_visible():
-                        await btn.click()
-                        await asyncio.sleep(1.5)
-                        break
-                except Exception:
-                    continue
-            # ждём, пока попап станет видимым
             try:
-                await self.page.locator('#landing-login-popup').wait_for(state="visible", timeout=5000)
-            except Exception:
-                pass
-        else:
-            login_btn = await first_visible(self.page, ['button:has-text("Войти")', 'a:has-text("Войти")'], 3000)
-            if login_btn:
-                await login_btn.click()
-                await asyncio.sleep(1.5)
+                await self.page.evaluate("""
+                    const popup = document.querySelector('#landing-login-popup');
+                    if (popup) {
+                        popup.style.display = 'block';
+                        popup.classList.remove('b-none');
+                    }
+                """)
+                await asyncio.sleep(1)
+            except Exception as e:
+                print(f"[DEBUG] Ошибка при открытии попапа: {e}")
 
         login = await first_visible(self.page, self.cfg["login_fields"], 15000)
         if not login: raise RuntimeError("login: не нашёл поле почты")

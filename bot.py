@@ -296,9 +296,9 @@ SITES = {
         "card_js": r"""
         () => {
           const out = [];
-          const cards = document.querySelectorAll('article.card-post');
+          const cards = document.querySelectorAll('article.card-post, .card-post');
           for (const card of cards) {
-            const linkEl = card.querySelector('a.card-post__link-wrap');
+            const linkEl = card.querySelector('a.card-post__link-wrap') || card.querySelector('a[href*="/ru/"]');
             if (!linkEl) continue;
             const href = linkEl.href.split('#')[0].split('?')[0];
             let path;
@@ -496,8 +496,6 @@ class SiteAdapter:
 
         for page_num in range(1, pages + 1):
             if len(rows) >= limit:
-                if self.status_callback:
-                    await self.status_callback(f"✅ Достигнут лимит {limit}. Собрано {len(rows)}.")
                 break
                 
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
@@ -507,24 +505,38 @@ class SiteAdapter:
                 await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
             except Exception as e:
                 if self.status_callback:
-                    await self.status_callback(f"❌ Ошибка загрузки страницы {page_num}: {e}")
+                    await self.status_callback(f"❌ Ошибка загрузки: {e}")
                 break
             
-            await asyncio.sleep(random.uniform(1.5, 2.5))
+            await asyncio.sleep(random.uniform(2, 3))
             
-            # --- ДЕБАГ: Скриншот первой страницы ---
+            # Ждём появления карточек
+            try:
+                await self.page.wait_for_selector('article.card-post', timeout=10000)
+            except Exception:
+                pass
+
+            # ДЕБАГ: Скриншот и HTML только для первой страницы
             if page_num == 1 and self.screenshot_chat_id:
                 try:
                     screenshot_bytes = await self.page.screenshot(full_page=False)
                     await bot.send_photo(
                         chat_id=self.screenshot_chat_id,
                         photo=BufferedInputFile(screenshot_bytes, filename="debug_parse.png"),
-                        caption="📸 Скриншот страницы парсинга (первая страница)"
+                        caption="📸 Скриншот страницы парсинга"
                     )
-                    print("[DEBUG] Скриншот отправлен в Telegram")
+                    html_content = await self.page.content()
+                    with open("debug_page.html", "w", encoding="utf-8") as f:
+                        f.write(html_content)
+                    with open("debug_page.html", "rb") as f:
+                        await bot.send_document(
+                            chat_id=self.screenshot_chat_id,
+                            document=BufferedInputFile(f.read(), filename="debug_page.html"),
+                            caption="📄 HTML страницы парсинга"
+                        )
+                    print("[DEBUG] Скриншот и HTML отправлены в Telegram")
                 except Exception as e:
-                    print(f"[DEBUG] Не удалось отправить скриншот: {e}")
-            # ------------------------------------------
+                    print(f"[DEBUG] Ошибка отправки отладки: {e}")
 
             last_count = len(rows)
             stagnant_rounds = 0
@@ -543,13 +555,11 @@ class SiteAdapter:
                     new_items += 1
                 
                 if self.status_callback and scroll_num % 2 == 0:
-                    await self.status_callback(f"📄 Страница {page_num}, прокрутка {scroll_num}: +{new_items} новых, всего {len(rows)}/{limit}")
+                    await self.status_callback(f"📄 Стр. {page_num}, прокрутка {scroll_num}: +{new_items}, всего {len(rows)}/{limit}")
                 
                 if new_items == 0:
                     stagnant_rounds += 1
                     if stagnant_rounds >= 10:
-                        if self.status_callback:
-                            await self.status_callback(f"⏹ 10 прокруток без новых — конец страницы {page_num}")
                         break
                 else:
                     stagnant_rounds = 0

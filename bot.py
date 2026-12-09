@@ -35,7 +35,7 @@ HEADLESS = os.getenv("HEADLESS", "1") == "1"
 USE_CODE = os.getenv("USE_CODE", "1") == "1"
 MIN_DELAY = int(os.getenv("MIN_DELAY", "90"))
 MAX_DELAY = int(os.getenv("MAX_DELAY", "240"))
-WORK_HOURS = os.getenv("WORK_HOURS", "9-23")
+WORK_HOURS = os.getenv("WORK_HOURS", "0-24")
 DAILY_CAP = int(os.getenv("DAILY_CAP", "20"))
 AUTOSTART = os.getenv("AUTOSTART", "1") == "1"
 

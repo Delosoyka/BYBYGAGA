@@ -403,13 +403,14 @@ def proxy_cfg(p):
     return cfg
 
 class SiteAdapter:
-    def __init__(self, acc):
+    def __init__(self, acc, status_callback=None):
         self.acc = acc
         self.cfg = SITES[acc["site"]]
         self._pw = None
         self.browser = None
         self.ctx = None
         self.page = None
+        self.status_callback = status_callback
 
     async def __aenter__(self):
         self._pw = await async_playwright().start()
@@ -489,22 +490,33 @@ class SiteAdapter:
         base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
         rows, seen = [], set()
         
+        if self.status_callback:
+            await self.status_callback(f"🔍 Начинаю сбор: {base_url}\nЛимит: {limit} целей")
+
         for page_num in range(1, pages + 1):
             if len(rows) >= limit:
+                if self.status_callback:
+                    await self.status_callback(f"✅ Достигнут лимит {limit}. Собрано {len(rows)}.")
                 break
                 
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
+            if self.status_callback:
+                await self.status_callback(f"📄 Страница {page_num}: {url}\nСобрано: {len(rows)}/{limit}")
             try:
                 await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            except Exception:
+            except Exception as e:
+                if self.status_callback:
+                    await self.status_callback(f"❌ Ошибка загрузки страницы {page_num}: {e}")
                 break
             
             await asyncio.sleep(random.uniform(1.5, 2.5))
             
             last_count = len(rows)
             stagnant_rounds = 0
+            scroll_num = 0
             
             while len(rows) < limit:
+                scroll_num += 1
                 await self.page.mouse.wheel(0, 3000)
                 await asyncio.sleep(random.uniform(0.8, 1.5))
                 
@@ -515,18 +527,24 @@ class SiteAdapter:
                     rows.append(r)
                     new_items += 1
                 
+                if self.status_callback and scroll_num % 2 == 0:
+                    await self.status_callback(f"📄 Страница {page_num}, прокрутка {scroll_num}: +{new_items} новых, всего {len(rows)}/{limit}")
+                
                 if new_items == 0:
                     stagnant_rounds += 1
+                    if stagnant_rounds >= 10:
+                        if self.status_callback:
+                            await self.status_callback(f"⏹ 10 прокруток без новых — конец страницы {page_num}")
+                        break
                 else:
                     stagnant_rounds = 0
-                
-                if stagnant_rounds >= 10:
-                    break
                 
                 if len(rows) > last_count:
                     last_count = len(rows)
                     stagnant_rounds = 0
                     
+        if self.status_callback:
+            await self.status_callback(f"✅ ИТОГО собрано: {len(rows)}")
         return rows[:limit]
 
     async def send(self, target, text):
@@ -616,7 +634,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 await asyncio.sleep(300)
                 continue
 
-            async with SiteAdapter(acc) as ad:
+            async with SiteAdapter(acc, status_callback=update_status) as ad:
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await update_status("🔄 Пытаюсь авторизоваться...")
                     try:
@@ -934,18 +952,28 @@ async def tgt_data(m: Message, state: FSMContext):
     acc = next((a for a in await accounts_of(m.from_user.id) if a["site"] == d.get("site")), None)
     if not acc: return await m.answer("Сначала добавь аккаунт для этой площадки.", reply_markup=menu())
     
-    status_msg = await m.answer("Собираю цели (глубокий парсинг)...")
+    status_msg = await m.answer("🔍 Начинаю сбор целей...")
     
+    async def update_parse_status(text):
+        try:
+            await bot.edit_message_text(
+                chat_id=m.chat.id,
+                message_id=status_msg.message_id,
+                text=text
+            )
+        except Exception:
+            pass
+
     total = 0
     try:
-        async with SiteAdapter(acc) as ad:
+        async with SiteAdapter(acc, status_callback=update_parse_status) as ad:
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
                 if line.strip():
                     rows = await ad.collect(line.strip(), limit=3000, pages=200)
                     total += await add_targets(d["site"], rows)
     except Exception as e:
-        return await status_msg.edit_text(f"Ошибка: {str(e)[:100]}", reply_markup=menu())
+        return await status_msg.edit_text(f"❌ Ошибка: {str(e)[:100]}", reply_markup=menu())
     await status_msg.edit_text(f"✅ Добавлено новых целей: {total}", reply_markup=menu())
 
 @router.callback_query(F.data == "run")

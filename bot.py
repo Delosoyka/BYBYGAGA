@@ -446,7 +446,6 @@ class SiteAdapter:
         await self.page.goto(self.cfg["login_url"], wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(random.uniform(2, 4))
 
-        # ПРИНУДИТЕЛЬНО открываем попап входа, убирая display: none
         if self.acc["site"] == "leboard":
             try:
                 await self.page.evaluate("""
@@ -480,27 +479,45 @@ class SiteAdapter:
             raise RuntimeError("bad_pass: не удалось войти")
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
-    async def collect(self, url_or_path, limit=1000, pages=10):
+    # --- ОБНОВЛЕНО: Глубокий парсинг ---
+    async def collect(self, url_or_path, limit=10000, pages=100):
         if not await self.is_logged():
             await self.login()
+        
         base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
         rows, seen = [], set()
-        for page_num in range(1, max(pages, 1) + 1):
+        
+        for page_num in range(1, pages + 1):
+            if len(rows) >= limit:
+                break
+                
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
             try:
                 await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
             except Exception:
                 break
-            await asyncio.sleep(random.uniform(2, 3))
-            for _ in range(3):
-                await self.page.mouse.wheel(0, 2000)
+            
+            await asyncio.sleep(random.uniform(1.5, 2.5))
+            
+            # Прокручиваем страницу до конца, чтобы подгрузились все элементы (lazy load)
+            for _ in range(5):
+                await self.page.mouse.wheel(0, 3000)
                 await asyncio.sleep(0.5)
+                
+            # Добавляем спарсенные данные
+            new_items = 0
             for r in (await self.page.evaluate(self.cfg["card_js"]) or []):
                 if r["listing_id"] in seen: continue
                 seen.add(r["listing_id"])
                 rows.append(r)
-            if len(rows) >= limit: break
+                new_items += 1
+            
+            # Если на странице не нашлось ничего нового, прекращаем парсинг
+            if new_items == 0 and page_num > 1:
+                break
+                
         return rows[:limit]
+    # --- КОНЕЦ ОБНОВЛЕНИЯ ---
 
     async def send(self, target, text):
         p = await self.ctx.new_page()
@@ -544,17 +561,44 @@ class SiteAdapter:
         finally:
             await p.close()
 
+# --- ОБНОВЛЕНО: Прогресс-бар и аккаунт-луп ---
+def make_progress_bar(current, total, length=10):
+    if total == 0:
+        return "[░░░░░░░░░░]"
+    filled = int(length * current / total)
+    return f"[{'█' * filled}{'░' * (length - filled)}]"
+
 async def account_loop(acc_id, stop, notify_chat_id):
-    async def log(text, target=None):
-        acc = await get_account(acc_id)
-        site_name = SITE_TITLES.get(acc['site'], acc['site']) if acc else "?"
-        msg_text = f"🤖 Акк #{acc_id} ({site_name}): {text}"
+    acc = await get_account(acc_id)
+    site_name = SITE_TITLES.get(acc['site'], acc['site']) if acc else "?"
+    
+    status_msg = await bot.send_message(
+        notify_chat_id, 
+        f"🤖 Акк #{acc_id} ({site_name}): инициализация...",
+        parse_mode="HTML"
+    )
+    
+    # Локальный лог последних отправок (храним последние 5)
+    recent_sends = []
+    
+    async def update_status(text, add_send=None):
+        nonlocal recent_sends
+        if add_send:
+            recent_sends.append(add_send)
+            if len(recent_sends) > 5:
+                recent_sends.pop(0)
+        
+        log_text = "\n".join(recent_sends) if recent_sends else "Пока нет отправок."
+        full_text = f"🤖 <b>Акк #{acc_id} ({site_name})</b>\n{text}\n\n<b>Последние отправки:</b>\n{log_text}"
         try:
-            if target and target["user_avatar"]:
-                await bot.send_photo(chat_id=notify_chat_id, photo=target["user_avatar"], caption=msg_text, parse_mode="HTML")
-            else:
-                await bot.send_message(notify_chat_id, msg_text)
-        except Exception: pass
+            await bot.edit_message_text(
+                chat_id=notify_chat_id,
+                message_id=status_msg.message_id,
+                text=full_text,
+                parse_mode="HTML"
+            )
+        except Exception:
+            pass
 
     while not stop.is_set():
         acc = await get_account(acc_id)
@@ -566,47 +610,75 @@ async def account_loop(acc_id, stop, notify_chat_id):
 
             async with SiteAdapter(acc) as ad:
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
-                    await log("🔄 Пытаюсь авторизоваться...")
+                    await update_status("🔄 Пытаюсь авторизоваться...")
                     try:
                         await ad.login()
-                        await log("✅ УСПЕШНО АВТОРИЗОВАЛСЯ!")
+                        await update_status("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку...")
                     except Exception as e:
-                        await log(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
+                        await update_status(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
                         await asyncio.sleep(300)
                         continue
                 else:
-                    await log("✅ Сессия активна.")
+                    await update_status("✅ Сессия активна. Начинаю рассылку...")
 
                 acc = await get_account(acc_id)
 
                 while not stop.is_set():
                     if await today_count(acc_id) >= acc["daily_cap"]: break
+                    
+                    # Получаем статистику
+                    stats = await get_stats()
+                    total_new = stats['targets_new']
+                    sent_today = await today_count(acc_id)
+                    limit_today = acc['daily_cap']
+                    
+                    # Прогресс-бар для дневного лимита
+                    bar = make_progress_bar(sent_today, limit_today)
+                    
                     t = await claim_next_target(acc["site"])
                     if t is None:
-                        await log("⚠️ Цели закончились. Добавь новые.")
+                        await update_status(f"⚠️ Цели закончились.\n{bar} (Отправлено: {sent_today}/{limit_today})")
                         await asyncio.sleep(60)
                         break
-                    text, h = await make_message(t)
+                    
+                    text_msg, h = await make_message(t)
+                    
+                    status_text = (
+                        f"📊 <b>Прогресс дня:</b> {bar} {sent_today}/{limit_today}\n"
+                        f"📦 <b>Осталось целей:</b> {total_new}\n"
+                        f"⏳ <b>Текущая цель:</b> {t['title'][:30]}..."
+                    )
+                    await update_status(status_text)
+                    
                     try:
-                        ok = await ad.send(t, text)
+                        ok = await ad.send(t, text_msg)
                     except Exception:
                         ok = False
+                    
                     if ok:
-                        await save_sent(t["id"], acc_id, text, h)
-                        n = await incr_today(acc_id)
+                        await save_sent(t["id"], acc_id, text_msg, h)
+                        await incr_today(acc_id)
                         uname = t['user_name'] if t['user_name'] else "Неизвестный"
                         g_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
                         title = (t['title'] or "")[:30] + "..."
-                        await log(f"✅ Написал: {g_icon} <b>{uname}</b>\nТовар: {title}", target=t)
+                        
+                        # Добавляем в лог отправок
+                        await update_status(
+                            f"✅ <b>Отправлено!</b> {g_icon} {uname}\nТовар: {title}", 
+                            add_send=f"• {g_icon} {uname} — {title}"
+                        )
                     else:
                         await mark_target(t["id"], "failed")
-                        await log(f"⚠️ Не смог отправить (кнопка не найдена).")
+                        await update_status(f"⚠️ Не смог отправить (кнопка не найдена).")
+
                     min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
                     max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
                     await asyncio.sleep(random.uniform(min_d, max_d))
+                    
         except Exception as e:
-            await log(f"💥 ОШИБКА: {str(e)[:100]}")
+            await update_status(f"💥 ОШИБКА: {str(e)[:100]}")
             await asyncio.sleep(60)
+# --- КОНЕЦ ОБНОВЛЕНИЯ ---
 
 async def inbox_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
@@ -857,16 +929,21 @@ async def tgt_data(m: Message, state: FSMContext):
     await state.clear()
     acc = next((a for a in await accounts_of(m.from_user.id) if a["site"] == d.get("site")), None)
     if not acc: return await m.answer("Сначала добавь аккаунт для этой площадки.", reply_markup=menu())
-    await m.answer("Собираю (если Gde, может потребоваться прокси)...")
+    
+    status_msg = await m.answer("Собираю цели (глубокий парсинг)...")
+    
     total = 0
     try:
         async with SiteAdapter(acc) as ad:
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
-                if line.strip(): total += await add_targets(d["site"], await ad.collect(line.strip()))
+                if line.strip():
+                    # Увеличено до 100 страниц и 10000 целей на категорию
+                    rows = await ad.collect(line.strip(), limit=10000, pages=100)
+                    total += await add_targets(d["site"], rows)
     except Exception as e:
-        return await m.answer(f"Ошибка: {str(e)[:100]}", reply_markup=menu())
-    await m.answer(f"Добавлено новых целей: {total}", reply_markup=menu())
+        return await status_msg.edit_text(f"Ошибка: {str(e)[:100]}", reply_markup=menu())
+    await status_msg.edit_text(f"✅ Добавлено новых целей: {total}", reply_markup=menu())
 
 @router.callback_query(F.data == "run")
 async def run(c: CallbackQuery):
@@ -908,4 +985,4 @@ async def main():
 
 if __name__ == "__main__":
     try: asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit): pass
+    except (KeyboardInterrupt, SystemExit): raise

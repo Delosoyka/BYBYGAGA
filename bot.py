@@ -290,14 +290,23 @@ SITES = {
         "logged_markers": ["выйти", "мой профиль", "мои объявления"],
         "page_param": "?page=",
         "chat_btn": [
-            'button:has-text("Отправить сообщение")',
-            'a:has-text("Отправить сообщение")',
-            'button:has-text("Написать")',
-            'text=Отправить сообщение',
+            'button.post-mobile__send-msg',  # Точный класс кнопки с мобильной версии
+            'button:has-text("Написать сообщение")',
+            'button:has-text("Отправить сообщение")'
         ],
-        "input": ['textarea', 'div[contenteditable="true"]', 'input[type="text"]'],
-        "send": ['button:has-text("Отправить")', 'button[type="submit"]', 'input[type="submit"]'],
-        "sent_marker": ['text=Сообщение отправлено'],
+        "input": [
+            '#inputMessage',  # Точный ID поля ввода из попапа
+            'textarea.send-message-popup__field',
+            'textarea'
+        ],
+        "send": [
+            '#submitMessage',  # Точный ID кнопки отправки
+            'button:has-text("Отправить")'
+        ],
+        "sent_marker": [
+            'text=Сообщение отправлено',
+            '.send-message-popup__success'
+        ],
     },
 }
 
@@ -472,25 +481,47 @@ class SiteAdapter:
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded")
-            await asyncio.sleep(random.uniform(1.5, 3.0))
+            await asyncio.sleep(random.uniform(2.0, 4.0))
+            
             btn = await first_visible(p, self.cfg["chat_btn"], 10000)
             if btn is None:
                 return False
+                
             await btn.click()
-            await asyncio.sleep(random.uniform(1.2, 2.5))
+            await asyncio.sleep(random.uniform(1.5, 3.0))
+            
+            # Ждем появления поля ввода
             box = await first_visible(p, self.cfg["input"], 10000)
             if box is None:
                 return False
+                
             await box.click()
-            await p.keyboard.type(text, delay=random.randint(15, 55))
-            await asyncio.sleep(random.uniform(0.5, 1.2))
+            await p.keyboard.type(text, delay=random.randint(20, 60))
+            await asyncio.sleep(random.uniform(1.0, 2.0))
+            
+            # Кнопка "Отправить" может быть disabled, пока не введен текст, поэтому ждем
             send_btn = await first_visible(p, self.cfg["send"], 5000)
             if send_btn:
+                # Проверяем, не заблокирована ли кнопка
+                is_disabled = await send_btn.is_disabled()
+                if is_disabled:
+                    await p.keyboard.press("Space") # Триггерим событие
+                    await asyncio.sleep(0.5)
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-            await asyncio.sleep(random.uniform(2.0, 3.5))
-            return any(await p.locator(s).count() for s in self.cfg["sent_marker"])
+                
+            await asyncio.sleep(random.uniform(2.0, 4.0))
+            
+            # Проверка на успешную отправку (ищем текст "Сообщение отправлено" или зеленую галочку)
+            for s in self.cfg["sent_marker"]:
+                if await p.locator(s).count() > 0:
+                    return True
+                    
+            return False
+        except Exception as e:
+            print(f"Ошибка в send: {e}")
+            return False
         finally:
             await p.close()
 
@@ -777,7 +808,7 @@ async def stats(c: CallbackQuery):
             f"Всего сообщений: {s['sent_total']}",
             reply_markup=menu())
     except Exception:
-        pass # Игнорируем ошибку, если текст статистики не изменился
+        pass
 
 @router.callback_query(F.data == "retry")
 async def retry(c: CallbackQuery):

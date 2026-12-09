@@ -107,6 +107,18 @@ CREATE TABLE IF NOT EXISTS chat_messages(
 async def db_init():
     async with aiosqlite.connect(DB_PATH) as c:
         await c.executescript(SCHEMA)
+        
+        # --- АВТОМИГРАЦИЯ (чтобы не удалять старую базу) ---
+        cur = await c.execute("PRAGMA table_info(targets)")
+        columns = [col[1] for col in await cur.fetchall()]
+        
+        if "user_name" not in columns:
+            await c.execute("ALTER TABLE targets ADD COLUMN user_name TEXT")
+        if "user_avatar" not in columns:
+            await c.execute("ALTER TABLE targets ADD COLUMN user_avatar TEXT")
+        if "gender" not in columns:
+            await c.execute("ALTER TABLE targets ADD COLUMN gender TEXT")
+        
         await c.execute("UPDATE targets SET status='new' WHERE status='inflight'")
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('min_delay', ?)", (str(DEFAULT_MIN_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('max_delay', ?)", (str(DEFAULT_MAX_DELAY),))

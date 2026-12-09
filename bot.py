@@ -711,7 +711,7 @@ def menu():
     kb.adjust(2)
     return kb.as_markup()
 
-def settings_menu():
+async def get_settings_menu():
     parse_filter = await get_setting("parse_filter", "new")
     parse_pages = await get_setting("parse_pages", "5")
     
@@ -743,7 +743,8 @@ async def back_to_menu(c: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "settings")
 async def settings_menu_handler(c: CallbackQuery):
-    await settings_menu(c.message)
+    markup = await get_settings_menu()
+    await c.message.edit_text("⚙️ Настройки:", reply_markup=markup)
 
 @router.callback_query(F.data == "set_filter")
 async def set_filter_handler(c: CallbackQuery):
@@ -758,7 +759,8 @@ async def set_filter_handler(c: CallbackQuery):
 @router.callback_query(F.data.startswith("parse_filter:"))
 async def save_filter(c: CallbackQuery):
     await set_setting("parse_filter", c.data.split(":")[1])
-    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
+    markup = await get_settings_menu()
+    await c.message.edit_text("Сохранено.", reply_markup=markup)
 
 @router.callback_query(F.data == "set_pages")
 async def set_pages_handler(c: CallbackQuery):
@@ -772,7 +774,8 @@ async def set_pages_handler(c: CallbackQuery):
 @router.callback_query(F.data.startswith("parse_pages:"))
 async def save_pages(c: CallbackQuery):
     await set_setting("parse_pages", c.data.split(":")[1])
-    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
+    markup = await get_settings_menu()
+    await c.message.edit_text("Сохранено.", reply_markup=markup)
 
 @router.callback_query(F.data == "set_gender")
 async def set_gender_handler(c: CallbackQuery):
@@ -787,7 +790,8 @@ async def set_gender_handler(c: CallbackQuery):
 @router.callback_query(F.data.startswith("gender:"))
 async def save_gender(c: CallbackQuery):
     await set_setting("gender_filter", c.data.split(":")[1])
-    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
+    markup = await get_settings_menu()
+    await c.message.edit_text("Сохранено.", reply_markup=markup)
 
 @router.callback_query(F.data == "set_min")
 async def set_min_handler(c: CallbackQuery, state: FSMContext):

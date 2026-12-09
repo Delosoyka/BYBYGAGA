@@ -35,7 +35,6 @@ HEADLESS = os.getenv("HEADLESS", "1") == "1"
 USE_CODE = os.getenv("USE_CODE", "1") == "1"
 MIN_DELAY = int(os.getenv("MIN_DELAY", "90"))
 MAX_DELAY = int(os.getenv("MAX_DELAY", "240"))
-WORK_HOURS = os.getenv("WORK_HOURS", "0-24")
 DAILY_CAP = int(os.getenv("DAILY_CAP", "20"))
 AUTOSTART = os.getenv("AUTOSTART", "1") == "1"
 
@@ -496,73 +495,80 @@ class SiteAdapter:
             await p.close()
 
 # ---------------- воркер ----------------
-def in_work_hours():
-    a, b = (int(x) for x in WORK_HOURS.split("-"))
-    return a <= time.localtime().tm_hour < b
-
 async def account_loop(acc_id, stop, notify=None):
+    async def log(text):
+        if notify:
+            await notify(f"🤖 Акк #{acc_id}: {text}")
+
     while not stop.is_set():
         acc = await get_account(acc_id)
         if acc is None:
             return
         try:
-            if time.time() < acc["cooldown_until"]:
-                await asyncio.sleep(30)
-                continue
-            if not in_work_hours():
-                await asyncio.sleep(300)
-                continue
             if await today_count(acc_id) >= acc["daily_cap"]:
                 await asyncio.sleep(600)
                 continue
 
+            await log("Запускаю браузер и захожу на сайт...")
             async with SiteAdapter(acc) as ad:
                 if acc["status"] == "new" or not acc["state"]:
+                    await log("Авторизуюсь...")
                     await ad.login()
                 elif not await ad.is_logged():
+                    await log("Сессия слетела, авторизуюсь заново...")
                     await ad.login()
+                else:
+                    await log("Сессия активна, захожу в кабинет...")
+                
                 acc = await get_account(acc_id)
 
                 while not stop.is_set():
-                    if await today_count(acc_id) >= acc["daily_cap"] or not in_work_hours():
+                    if await today_count(acc_id) >= acc["daily_cap"]:
+                        await log("Достигнут дневной лимит, отдыхаю.")
                         break
+                    
                     acc = await get_account(acc_id)
                     if time.time() < acc["cooldown_until"]:
-                        break
+                        await asyncio.sleep(30)
+                        continue
+
                     t = await claim_next_target(acc["site"])
                     if t is None:
-                        break
+                        await log("Цели закончились. Жду новых.")
+                        await asyncio.sleep(60)
+                        continue
+
+                    await log(f"Взял цель: {(t['title'] or '')[:30]}...\nГенерирую текст и ищу чат...")
                     text, code, h = await make_message(t)
+                    
                     try:
                         ok = await ad.send(t, text)
                     except Exception as e:
                         ok = False
-                        if notify:
-                            await notify(f"⚠️ #{acc_id} ошибка: {str(e)[:120]}")
+                        await log(f"❌ ОШИБКА при отправке: {str(e)[:200]}")
+                    
                     if ok:
                         await save_sent(t["id"], acc_id, text, h, code)
                         n = await incr_today(acc_id)
-                        if notify:
-                            await notify(f"✉️ #{acc_id} → {(t['title'] or '')[:40]}\n"
-                                         f"сегодня: {n}/{acc['daily_cap']}")
+                        await log(f"✅ УСПЕХ! Сообщение отправлено.\nТовар: {t['title'][:30]}\nСегодня: {n}/{acc['daily_cap']}")
                     else:
                         await mark_target(t["id"], "failed")
-                    await asyncio.sleep(random.uniform(MIN_DELAY, MAX_DELAY))
+                        await log(f"⚠️ Не удалось отправить (кнопка не найдена или таймаут).")
+                    
+                    delay = random.uniform(MIN_DELAY, MAX_DELAY)
+                    await log(f"Пауза {int(delay)} сек. перед следующим...")
+                    await asyncio.sleep(delay)
+                    
         except Exception as e:
             msg = str(e)
+            await log(f"💥 КРИТИЧЕСКАЯ ОШИБКА: {msg[:200]}")
             if "captcha" in msg:
                 await set_account(acc_id, status="captcha", cooldown_until=int(time.time()) + 3600)
-                if notify:
-                    await notify(f"⚠️ #{acc_id}: капча, пауза час")
                 await asyncio.sleep(3600)
             elif "bad_pass" in msg:
                 await set_account(acc_id, status="bad_pass")
-                if notify:
-                    await notify(f"⚠️ #{acc_id}: неверный пароль")
                 return
             else:
-                if notify:
-                    await notify(f"⚠️ #{acc_id}: {msg[:200]}")
                 await asyncio.sleep(120)
 
 # ---------------- телеграм ----------------
@@ -762,13 +768,16 @@ async def stop(c: CallbackQuery):
 @router.callback_query(F.data == "stats")
 async def stats(c: CallbackQuery):
     s = await get_stats()
-    await c.message.edit_text(
-        f"Аккаунтов: {s['accounts']}\n"
-        f"Новых целей: {s['targets_new']}\n"
-        f"Отправлено: {s['targets_sent']}\n"
-        f"Ошибок: {s['targets_failed']}\n"
-        f"Всего сообщений: {s['sent_total']}",
-        reply_markup=menu())
+    try:
+        await c.message.edit_text(
+            f"Аккаунтов: {s['accounts']}\n"
+            f"Новых целей: {s['targets_new']}\n"
+            f"Отправлено: {s['targets_sent']}\n"
+            f"Ошибок: {s['targets_failed']}\n"
+            f"Всего сообщений: {s['sent_total']}",
+            reply_markup=menu())
+    except Exception:
+        pass # Игнорируем ошибку, если текст статистики не изменился
 
 @router.callback_query(F.data == "retry")
 async def retry(c: CallbackQuery):

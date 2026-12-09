@@ -30,9 +30,11 @@ OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip()
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
-DAILY_CAP = int(os.getenv("DAILY_CAP", "50"))
-DEFAULT_MIN_DELAY = 60
-DEFAULT_MAX_DELAY = 120
+
+# Убрали жесткий лимит 20, теперь он тянется из env (по умолчанию 1000)
+DAILY_CAP = int(os.getenv("DAILY_CAP", "1000"))
+DEFAULT_MIN_DELAY = int(os.getenv("MIN_DELAY", "60"))
+DEFAULT_MAX_DELAY = int(os.getenv("MAX_DELAY", "120"))
 
 if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
 if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
@@ -43,7 +45,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, site TEXT NOT NULL, login TEXT NOT NULL,
   pass_enc TEXT NOT NULL, proxy TEXT, state TEXT, status TEXT NOT NULL DEFAULT 'new',
-  daily_cap INTEGER NOT NULL DEFAULT 50, cooldown_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  daily_cap INTEGER NOT NULL DEFAULT 1000, cooldown_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   UNIQUE(site, login)
 );
 CREATE TABLE IF NOT EXISTS targets(
@@ -146,18 +148,30 @@ async def claim_next_target(site):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         gender_filter = await get_setting("gender_filter", "any")
-        query = "SELECT id FROM targets WHERE site=? AND status='new' AND attempts<3"
+        
+        # ЖЕЛЕЗНАЯ ПРОВЕРКА: берем только тех, кому еще НЕ ПИСАЛИ
+        query = """
+            SELECT id FROM targets 
+            WHERE site=? AND status='new' AND attempts<3 
+            AND id NOT IN (SELECT target_id FROM sent)
+        """
         params = [site]
+        
         if gender_filter != "any":
             query += " AND gender=?"
             params.append(gender_filter)
+            
         query += " ORDER BY id LIMIT 1"
+        
         cur = await c.execute(query, tuple(params))
         row = await cur.fetchone()
         if not row: return None
+        
+        # Бронируем цель
         cur = await c.execute("UPDATE targets SET status='inflight', attempts=attempts+1 WHERE id=? AND status='new'", (row["id"],))
         await c.commit()
         if cur.rowcount != 1: return None
+        
         cur = await c.execute("SELECT * FROM targets WHERE id=?", (row["id"],))
         return await cur.fetchone()
 
@@ -220,16 +234,17 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
+# ЖИВЫЕ ШАБЛОНЫ (от лица девушки-покупателя)
 TEMPLATES = [
-    "{Добрый день|Здравствуйте|Приветствую}! {Извините за беспокойство|Прошу прощения за беспокойство|Извините, что отвлекаю}, «%TITLE%» ещё {актуальна|актуально|в силе|продается}?",
-    "{Здравствуйте|Добрый день|Привет}! {Увидела|Заметила|Нашла} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии|продается}? {Извините, если не вовремя|Прошу прощения за беспокойство}.",
-    "{Добрый день|Здравствуйте}! {Извините, что пишу|Извините за беспокойство}, по объявлению «%TITLE%» — {оно ещё актуально|ещё продаёте|в силе}?",
-    "{Приветствую|Здравствуйте}! {Ищу|Присматриваю} {похожую вещь|что-то подобное} и наткнулась на ваше «%TITLE%». {Ещё актуально|Не продали ещё}?",
-    "{Здравствуйте|Добрый день}! {Простите за беспокойство|Извините за беспокойство}, «%TITLE%» {ещё актуально|ещё продаётся}? {Хотела бы уточнить пару деталей|Интересует пара моментов}."
+    "{Добрый день|Здравствуйте}! {Извините за беспокойство|Простите, что отвлекаю}, «%TITLE%» ещё {актуально|в силе|продается}?",
+    "{Здравствуйте|Привет}! {Увидела|Заметила} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии}? {Простите, если не вовремя|Извините за беспокойство}.",
+    "{Добрый день|Привет}! По объявлению «%TITLE%» — {оно ещё актуально|ещё продаёте}? {Хотела бы уточнить пару деталей|Интересует пара моментов}.",
+    "{Здравствуйте|Добрый день}! {Ищу|Присматриваю} {похожую вещь|что-то подобное} и наткнулась на ваше «%TITLE%». {Ещё актуально|Не продали ещё}?",
+    "{Привет|Здравствуйте}! {Простите за беспокойство|Извините}, «%TITLE%» {ещё актуально|ещё продаётся}? {Хотела бы уточнить|Интересует}."
 ]
 CTA = [
-    "{Если да|Если ещё актуально|Если не продали}, {напишите|черкните|скиньте сообщение} мне в телеграм: %TG%, {я там быстрее отвечу|я там всегда на связи}.",
-    "{Мне удобнее|Проще} общаться в тг: %TG%. {Напишите туда|Черкните туда}, {пожалуйста|если не сложно}.",
+    "{Если да|Если ещё актуально}, {напишите|черкните} мне в телеграм: %TG%, {я там быстрее отвечу|я там всегда на связи}.",
+    "{Мне удобнее|Проще} общаться в тг: %TG%. {Напишите туда|Черкните туда}, {пожалуйста}.",
     "Давайте {свяжемся|пообщаемся} в телеграме? Мой ник: %TG%. {Я там быстрее отвечу|Там удобнее}.",
     "Для связи пишите в тг: %TG%. {Я быстро отвечаю|Я на связи}."
 ]

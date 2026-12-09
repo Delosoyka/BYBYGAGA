@@ -26,7 +26,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
-OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip() # Твой ник в тг
+OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip()
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
@@ -71,6 +71,8 @@ async def db_init():
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('min_delay', ?)", (str(DEFAULT_MIN_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('max_delay', ?)", (str(DEFAULT_MAX_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('gender_filter', 'any')")
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('parse_filter', 'new')")
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('parse_pages', '5')")
         await c.commit()
 
 async def get_setting(key, default):
@@ -256,50 +258,22 @@ SITES = {
     "leboard": {
         "base": "https://leboard.ru",
         "login_url": "https://leboard.ru/",
-        "login_fields": [
-            'form[action="/auth/login"] input[name="email"]',
-            '#landing-login-popup input[name="email"]'
-        ],
-        "pass_fields": [
-            'form[action="/auth/login"] input[name="password"]',
-            '#landing-login-popup input[name="password"]'
-        ],
-        "submit": [
-            'form[action="/auth/login"] input[name="go-login"]',
-            'input[type="submit"][value="Войти"]'
-        ],
+        "login_fields": ['form[action="/auth/login"] input[name="email"]', '#landing-login-popup input[name="email"]'],
+        "pass_fields": ['form[action="/auth/login"] input[name="password"]', '#landing-login-popup input[name="password"]'],
+        "submit": ['form[action="/auth/login"] input[name="go-login"]', 'input[type="submit"][value="Войти"]'],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
-        "chat_btn": [
-            'button.post-mobile__send-msg',
-            'button:has-text("Написать сообщение")',
-            'button:has-text("Отправить сообщение")',
-            'a:has-text("Написать сообщение")'
-        ],
-        "input": [
-            '#inputMessage',
-            'textarea.send-message-popup__field',
-            'textarea',
-            'input[type="text"][name="message"]'
-        ],
-        "send": [
-            '#submitMessage',
-            'button:has-text("Отправить")',
-            'input[type="submit"][value="Отправить"]'
-        ],
-        "sent_marker": [
-            'text=Сообщение отправлено',
-            '.send-message-popup__success'
-        ],
+        "chat_btn": ['button.post-mobile__send-msg', 'button:has-text("Написать сообщение")', 'button:has-text("Отправить сообщение")', 'a:has-text("Написать сообщение")'],
+        "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea', 'input[type="text"][name="message"]'],
+        "send": ['#submitMessage', 'button:has-text("Отправить")', 'input[type="submit"][value="Отправить"]'],
+        "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
         "inbox_url": "https://leboard.ru/ru/messages",
         "card_js": r"""
         () => {
           const out = [];
           const cards = document.querySelectorAll('.card-post, article.card-post, .card-post-vip');
           for (const card of cards) {
-            const linkEl = card.querySelector('a.card-post__link-wrap') 
-                        || card.querySelector('a.card-post-vip__link-wrap')
-                        || card.querySelector('a[href*="/ru/"]');
+            const linkEl = card.querySelector('a.card-post__link-wrap') || card.querySelector('a.card-post-vip__link-wrap') || card.querySelector('a[href*="/ru/"]');
             if (!linkEl) continue;
             const href = linkEl.href.split('#')[0].split('?')[0];
             let path;
@@ -332,30 +306,12 @@ SITES = {
     "gde": {
         "base": "https://gde.ru",
         "login_url": "https://gde.ru/login",
-        "login_fields": [
-            'input[name="email"]',
-            'input[name="login"]',
-            'input[type="email"]',
-            'input[placeholder*="mail"]'
-        ],
-        "pass_fields": [
-            'input[name="password"]',
-            'input[type="password"]',
-            'input[placeholder*="ароль"]'
-        ],
-        "submit": [
-            'button[type="submit"]',
-            'input[type="submit"]',
-            'button:has-text("Войти")'
-        ],
+        "login_fields": ['input[name="email"]', 'input[name="login"]', 'input[type="email"]', 'input[placeholder*="mail"]'],
+        "pass_fields": ['input[name="password"]', 'input[type="password"]', 'input[placeholder*="ароль"]'],
+        "submit": ['button[type="submit"]', 'input[type="submit"]', 'button:has-text("Войти")'],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "личный кабинет"],
         "page_param": "?page=",
-        "chat_btn": [
-            'button:has-text("Написать сообщение")',
-            'a:has-text("Написать")',
-            '.v3-goods__actions button',
-            '.v3-goods__actions a'
-        ],
+        "chat_btn": ['button:has-text("Написать сообщение")', 'a:has-text("Написать")', '.v3-goods__actions button', '.v3-goods__actions a'],
         "input": ['textarea', 'input[type="text"][name="message"]'],
         "send": ['button:has-text("Отправить")', 'input[type="submit"]'],
         "sent_marker": ['text=Сообщение отправлено', '.success-message'],
@@ -418,11 +374,7 @@ class SiteAdapter:
         self.browser = await self._pw.chromium.launch(
             headless=HEADLESS,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-dev-shm-usage"])
-        kwargs = dict(
-            user_agent=random.choice(UAS),
-            viewport={"width": 1280, "height": 720},
-            locale="ru-RU",
-            timezone_id="Europe/Moscow")
+        kwargs = dict(user_agent=random.choice(UAS), viewport={"width": 1280, "height": 720}, locale="ru-RU", timezone_id="Europe/Moscow")
         pc = proxy_cfg(self.acc["proxy"])
         if pc: kwargs["proxy"] = pc
         if self.acc["state"]: kwargs["storage_state"] = json.loads(self.acc["state"])
@@ -461,8 +413,7 @@ class SiteAdapter:
                     }
                 """)
                 await asyncio.sleep(1)
-            except Exception as e:
-                print(f"[DEBUG] Ошибка при открытии попапа: {e}")
+            except Exception as e: print(f"[DEBUG] Ошибка при открытии попапа: {e}")
 
         login = await first_visible(self.page, self.cfg["login_fields"], 15000)
         if not login: raise RuntimeError("login: не нашёл поле почты")
@@ -484,34 +435,28 @@ class SiteAdapter:
             raise RuntimeError("bad_pass: не удалось войти")
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
-    async def collect(self, url_or_path, limit=3000, pages=200):
+    async def collect(self, url_or_path, max_pages=5):
         if not await self.is_logged():
             await self.login()
         
         base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
         rows, seen = [], set()
         
-        if self.status_callback:
-            await self.status_callback(f"🔍 Начинаю сбор: {base_url}\nЛимит: {limit} целей")
+        if self.status_callback: await self.status_callback(f"🔍 Начинаю сбор: {base_url}\nСтраниц: {max_pages}")
 
-        for page_num in range(1, pages + 1):
-            if len(rows) >= limit:
-                break
-                
+        empty_pages = 0
+
+        for page_num in range(1, max_pages + 1):
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
-            if self.status_callback:
-                await self.status_callback(f"📄 Страница {page_num}: {url}\nСобрано: {len(rows)}/{limit}")
+            if self.status_callback: await self.status_callback(f"📄 Страница {page_num}/{max_pages}: {url}\nСобрано: {len(rows)}")
             try:
                 await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
             except Exception as e:
-                if self.status_callback:
-                    await self.status_callback(f"❌ Ошибка загрузки: {e}")
+                if self.status_callback: await self.status_callback(f"❌ Ошибка загрузки: {e}")
                 break
             
-            try:
-                await self.page.wait_for_selector('.card-post, article.card-post, .card-post-vip', timeout=15000)
-            except Exception:
-                pass
+            try: await self.page.wait_for_selector('.card-post, article.card-post, .card-post-vip', timeout=15000)
+            except Exception: pass
             
             await asyncio.sleep(random.uniform(2, 3))
 
@@ -519,7 +464,7 @@ class SiteAdapter:
             stagnant_rounds = 0
             scroll_num = 0
             
-            while len(rows) < limit:
+            while True:
                 scroll_num += 1
                 await self.page.mouse.wheel(0, 3000)
                 await asyncio.sleep(random.uniform(1.0, 1.5))
@@ -532,37 +477,46 @@ class SiteAdapter:
                     new_items += 1
                 
                 if self.status_callback and scroll_num % 2 == 0:
-                    await self.status_callback(f"📄 Стр. {page_num}, прокрутка {scroll_num}: +{new_items}, всего {len(rows)}/{limit}")
+                    await self.status_callback(f"📄 Стр. {page_num}/{max_pages}, прокрутка {scroll_num}: +{new_items}, всего {len(rows)}")
                 
                 if new_items == 0:
                     stagnant_rounds += 1
-                    if stagnant_rounds >= 8:
-                        break
+                    if stagnant_rounds >= 5: break
                 else:
                     stagnant_rounds = 0
                 
                 if len(rows) > last_count:
                     last_count = len(rows)
                     stagnant_rounds = 0
+            
+            if len(rows) == last_count:
+                empty_pages += 1
+                if empty_pages >= 2:
+                    if self.status_callback: await self.status_callback("⏹ 2 страницы подряд без новых целей — останавливаю сбор.")
+                    break
+            else:
+                empty_pages = 0
                     
-        if self.status_callback:
-            await self.status_callback(f"✅ ИТОГО собрано: {len(rows)}")
-        return rows[:limit]
+        if self.status_callback: await self.status_callback(f"✅ ИТОГО собрано: {len(rows)}")
+        return rows
 
     async def send(self, target, text):
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
             await asyncio.sleep(2.0)
+            
             btn = await first_visible(p, self.cfg["chat_btn"], 8000)
             if not btn: return False
             await btn.click()
             await asyncio.sleep(1.5)
+            
             box = await first_visible(p, self.cfg["input"], 5000)
             if not box: return False
             await box.click()
             await p.keyboard.type(text, delay=10)
             await asyncio.sleep(0.5)
+            
             send_btn = await first_visible(p, self.cfg["send"], 3000)
             if send_btn:
                 if await send_btn.is_disabled():
@@ -571,9 +525,17 @@ class SiteAdapter:
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-            await asyncio.sleep(2.0)
+            
+            await asyncio.sleep(3.0)
+            
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
+            
+            try:
+                input_val = await box.input_value()
+                if not input_val or input_val.strip() == "": return True
+            except Exception: pass
+            
             return False
         except Exception:
             return False
@@ -581,8 +543,7 @@ class SiteAdapter:
             await p.close()
 
 def make_progress_bar(current, total, length=10):
-    if total == 0:
-        return "[░░░░░░░░░░]"
+    if total == 0: return "[░░░░░░░░░░]"
     filled = int(length * current / total)
     return f"[{'█' * filled}{'░' * (length - filled)}]"
 
@@ -590,31 +551,18 @@ async def account_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
     site_name = SITE_TITLES.get(acc['site'], acc['site']) if acc else "?"
     
-    status_msg = await bot.send_message(
-        notify_chat_id, 
-        f"🤖 Акк #{acc_id} ({site_name}): инициализация...",
-        parse_mode="HTML"
-    )
-    
+    status_msg = await bot.send_message(notify_chat_id, f"🤖 Акк #{acc_id} ({site_name}): инициализация...", parse_mode="HTML")
     recent_sends = []
     
     async def update_status(text, add_send=None):
         nonlocal recent_sends
-        if add_send:
-            recent_sends.append(add_send)
-            # Все отправки за день будут в статусе. Список не обрезается.
+        if add_send: recent_sends.append(add_send)
         
         log_text = "\n".join(recent_sends) if recent_sends else "Пока нет отправок."
         full_text = f"🤖 <b>Акк #{acc_id} ({site_name})</b>\n{text}\n\n<b>Отправки:</b>\n{log_text}"
         try:
-            await bot.edit_message_text(
-                chat_id=notify_chat_id,
-                message_id=status_msg.message_id,
-                text=full_text,
-                parse_mode="HTML"
-            )
-        except Exception:
-            pass
+            await bot.edit_message_text(chat_id=notify_chat_id, message_id=status_msg.message_id, text=full_text, parse_mode="HTML")
+        except Exception: pass
 
     while not stop.is_set():
         acc = await get_account(acc_id)
@@ -657,11 +605,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     
                     text_msg, h = await make_message(t)
                     
-                    status_text = (
-                        f"📊 <b>Прогресс дня:</b> {bar} {sent_today}/{limit_today}\n"
-                        f"📦 <b>Осталось целей:</b> {total_new}\n"
-                        f"⏳ <b>Текущая цель:</b> {t['title'][:30]}..."
-                    )
+                    status_text = f"📊 <b>Прогресс дня:</b> {bar} {sent_today}/{limit_today}\n📦 <b>Осталось целей:</b> {total_new}\n⏳ <b>Текущая цель:</b> {t['title'][:30]}..."
                     await update_status(status_text)
                     
                     try:
@@ -676,10 +620,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         g_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
                         title = (t['title'] or "")[:30] + "..."
                         
-                        await update_status(
-                            f"✅ <b>Отправлено!</b> {g_icon} {uname}\nТовар: {title}", 
-                            add_send=f"• {g_icon} {uname} — {title}"
-                        )
+                        await update_status(f"✅ <b>Отправлено!</b> {g_icon} {uname}\nТовар: {title}", add_send=f"• {g_icon} {uname} — {title}")
                     else:
                         await mark_target(t["id"], "failed")
                         await update_status(f"⚠️ Не смог отправить (кнопка не найдена).")
@@ -687,7 +628,6 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
                     max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
                     await asyncio.sleep(random.uniform(min_d, max_d))
-                    
         except Exception as e:
             await update_status(f"💥 ОШИБКА: {str(e)[:100]}")
             await asyncio.sleep(60)
@@ -772,12 +712,19 @@ def menu():
     return kb.as_markup()
 
 def settings_menu():
+    parse_filter = await get_setting("parse_filter", "new")
+    parse_pages = await get_setting("parse_pages", "5")
+    
+    filter_text = {"new": "Только новые", "old": "Только старые", "all": "Все подряд"}[parse_filter]
+    
     kb = InlineKeyboardBuilder()
     kb.button(text="Пауза (Мин)", callback_data="set_min")
     kb.button(text="Пауза (Макс)", callback_data="set_max")
     kb.button(text="Кому писать (Пол)", callback_data="set_gender")
+    kb.button(text=f"Фильтр: {filter_text}", callback_data="set_filter")
+    kb.button(text=f"Страниц: {parse_pages}", callback_data="set_pages")
     kb.button(text="🔙 Назад", callback_data="back_to_menu")
-    kb.adjust(2)
+    kb.adjust(2, 1, 1)
     return kb.as_markup()
 
 class SettingsStates(StatesGroup): min_delay = State(); max_delay = State()
@@ -796,13 +743,36 @@ async def back_to_menu(c: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "settings")
 async def settings_menu_handler(c: CallbackQuery):
-    min_d = await get_setting("min_delay", DEFAULT_MIN_DELAY)
-    max_d = await get_setting("max_delay", DEFAULT_MAX_DELAY)
-    gender = await get_setting("gender_filter", "any")
-    gender_text = {"any": "Все", "female": "Только Женщины", "male": "Только Мужчины"}[gender]
-    await c.message.edit_text(
-        f"⚙️ Настройки:\n\nМин. пауза: <b>{min_d} сек</b>\nМакс. пауза: <b>{max_d} сек</b>\nПол: <b>{gender_text}</b>",
-        reply_markup=settings_menu())
+    await settings_menu(c.message)
+
+@router.callback_query(F.data == "set_filter")
+async def set_filter_handler(c: CallbackQuery):
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Новые", callback_data="parse_filter:new")
+    kb.button(text="Старые", callback_data="parse_filter:old")
+    kb.button(text="Все подряд", callback_data="parse_filter:all")
+    kb.button(text="Назад", callback_data="settings")
+    kb.adjust(1)
+    await c.message.edit_text("Какой фильтр применять при парсинге?", reply_markup=kb.as_markup())
+
+@router.callback_query(F.data.startswith("parse_filter:"))
+async def save_filter(c: CallbackQuery):
+    await set_setting("parse_filter", c.data.split(":")[1])
+    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
+
+@router.callback_query(F.data == "set_pages")
+async def set_pages_handler(c: CallbackQuery):
+    kb = InlineKeyboardBuilder()
+    for p in [1, 2, 3, 5, 10, 20]:
+        kb.button(text=str(p), callback_data=f"parse_pages:{p}")
+    kb.button(text="Назад", callback_data="settings")
+    kb.adjust(3, 3)
+    await c.message.edit_text("Сколько страниц максимум парсить?", reply_markup=kb.as_markup())
+
+@router.callback_query(F.data.startswith("parse_pages:"))
+async def save_pages(c: CallbackQuery):
+    await set_setting("parse_pages", c.data.split(":")[1])
+    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
 
 @router.callback_query(F.data == "set_gender")
 async def set_gender_handler(c: CallbackQuery):
@@ -946,13 +916,14 @@ async def tgt_data(m: Message, state: FSMContext):
     
     async def update_parse_status(text):
         try:
-            await bot.edit_message_text(
-                chat_id=m.chat.id,
-                message_id=status_msg.message_id,
-                text=text
-            )
-        except Exception:
-            pass
+            await bot.edit_message_text(chat_id=m.chat.id, message_id=status_msg.message_id, text=text)
+        except Exception: pass
+
+    parse_filter = await get_setting("parse_filter", "new")
+    max_pages = int(await get_setting("parse_pages", "5"))
+    
+    filter_params = {"new": "?t=0&s=1", "old": "?t=0&s=2", "all": ""}
+    param = filter_params.get(parse_filter, "")
 
     total = 0
     try:
@@ -960,7 +931,8 @@ async def tgt_data(m: Message, state: FSMContext):
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
                 if line.strip():
-                    rows = await ad.collect(line.strip(), limit=3000, pages=200)
+                    url = line.strip() + param
+                    rows = await ad.collect(url, max_pages=max_pages)
                     total += await add_targets(d["site"], rows)
     except Exception as e:
         return await status_msg.edit_text(f"❌ Ошибка: {str(e)[:100]}", reply_markup=menu())

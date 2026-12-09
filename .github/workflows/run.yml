@@ -35,7 +35,7 @@ jobs:
           ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
           OWNER_TG: ${{ secrets.OWNER_TG }}
           FERNET_KEY: ${{ secrets.FERNET_KEY }}
-          HEADLESS: "0"
+          HEADLESS: "1"
           AUTOSTART: "1"
           DAILY_CAP: "20"
           MIN_DELAY: "90"

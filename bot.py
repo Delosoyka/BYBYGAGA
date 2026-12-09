@@ -32,7 +32,7 @@ DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 DAILY_CAP = int(os.getenv("DAILY_CAP", "1000"))
 
-# УСКОРЕННЫЕ ПАУЗЫ
+# ДЕФОЛТНЫЕ ПАУЗЫ (МОЖНО ИЗМЕНИТЬ В НАСТРОЙКАХ)
 DEFAULT_MIN_DELAY = 10
 DEFAULT_MAX_DELAY = 15
 
@@ -149,7 +149,7 @@ async def claim_next_target(site):
         c.row_factory = aiosqlite.Row
         gender_filter = await get_setting("gender_filter", "any")
         
-        # ЖЕСТКАЯ ЗАЩИТА ОТ ДУБЛЕЙ
+        # Берем только тех, кому НЕ ПИСАЛИ
         query = """
             SELECT id FROM targets 
             WHERE site=? AND status='new' AND attempts<3 
@@ -276,7 +276,11 @@ SITES = {
         "submit": ['form[action="/auth/login"] input[name="go-login"]', 'input[type="submit"][value="Войти"]'],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
-        "chat_btn": ['button.post-mobile__send-msg', 'button:has-text("Написать сообщение")', 'button:has-text("Отправить сообщение")', 'a:has-text("Написать сообщение")'],
+        "chat_btn": [
+            'button:has-text("Написать сообщение")', 'a:has-text("Написать сообщение")',
+            'button:has-text("Написать")', 'a:has-text("Написать")',
+            '.post-mobile__send-msg', 'button.post-mobile__send-msg'
+        ],
         "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea', 'input[type="text"][name="message"]'],
         "send": ['#submitMessage', 'button:has-text("Отправить")', 'input[type="submit"][value="Отправить"]'],
         "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
@@ -315,41 +319,6 @@ SITES = {
           return out;
         }
         """
-    },
-    "gde": {
-        "base": "https://gde.ru",
-        "login_url": "https://gde.ru/login",
-        "login_fields": ['input[name="email"]', 'input[name="login"]', 'input[type="email"]', 'input[placeholder*="mail"]'],
-        "pass_fields": ['input[name="password"]', 'input[type="password"]', 'input[placeholder*="ароль"]'],
-        "submit": ['button[type="submit"]', 'input[type="submit"]', 'button:has-text("Войти")'],
-        "logged_markers": ["выйти", "мой профиль", "мои объявления", "личный кабинет"],
-        "page_param": "?page=",
-        "chat_btn": ['button:has-text("Написать сообщение")', 'a:has-text("Написать")', '.v3-goods__actions button', '.v3-goods__actions a'],
-        "input": ['textarea', 'input[type="text"][name="message"]'],
-        "send": ['button:has-text("Отправить")', 'input[type="submit"]'],
-        "sent_marker": ['text=Сообщение отправлено', '.success-message'],
-        "inbox_url": "https://gde.ru/messages",
-        "card_js": r"""
-        () => {
-          const out = [];
-          const cards = document.querySelectorAll('.v3-goods__item, .v3-goods');
-          for (const card of cards) {
-            const a = card.querySelector('a[href*="/"]');
-            if (!a) continue;
-            const href = a.href.split('#')[0].split('?')[0];
-            let listing_id = href.match(/\/[a-zA-Z0-9_]+$/)?.[0] || href.split('/').pop();
-            if (!listing_id) continue;
-            let uname = "", uavatar = "";
-            const nameEl = card.querySelector('.v3-seller__name, .user-name');
-            if (nameEl) uname = nameEl.textContent.trim();
-            const img = card.querySelector('img');
-            if (img) uavatar = img.src;
-            let title = (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ');
-            out.push({ listing_id, target_user_id: uname || ('lst'+listing_id), title: title.slice(0,70), url: href, user_name: uname, user_avatar: uavatar });
-          }
-          return out;
-        }
-        """
     }
 }
 
@@ -384,15 +353,12 @@ class SiteAdapter:
 
     async def __aenter__(self):
         self._pw = await async_playwright().start()
-        self.browser = await self._pw.chromium.launch(
-            headless=HEADLESS,
-            args=["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-dev-shm-usage"])
-        kwargs = dict(user_agent=random.choice(UAS), viewport={"width": 1280, "height": 720}, locale="ru-RU", timezone_id="Europe/Moscow")
+        self.browser = await self._pw.chromium.launch(headless=HEADLESS, args=["--no-sandbox", "--disable-dev-shm-usage"])
+        kwargs = dict(user_agent=random.choice(UAS), viewport={"width": 1280, "height": 720}, locale="ru-RU")
         pc = proxy_cfg(self.acc["proxy"])
         if pc: kwargs["proxy"] = pc
         if self.acc["state"]: kwargs["storage_state"] = json.loads(self.acc["state"])
         self.ctx = await self.browser.new_context(**kwargs)
-        await self.ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
         self.page = await self.ctx.new_page()
         return self
 
@@ -440,16 +406,14 @@ class SiteAdapter:
         await self.page.keyboard.type(acc_password(self.acc), delay=30)
         
         btn = await first_visible(self.page, self.cfg["submit"], 5000)
-        if btn: 
-            await btn.click()
-        else: 
-            await self.page.keyboard.press("Enter")
+        if btn: await btn.click()
+        else: await self.page.keyboard.press("Enter")
 
         await asyncio.sleep(5) 
         
         if not await self.is_logged():
             await set_account(self.acc["id"], status="bad_pass")
-            raise RuntimeError("bad_pass: не удалось войти (возможно, капча или неверный пароль)")
+            raise RuntimeError("bad_pass: не удалось войти")
             
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 

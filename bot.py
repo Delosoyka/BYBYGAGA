@@ -15,6 +15,9 @@ from aiogram import Bot, Dispatcher, Router, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup  # <--- ДОБАВЛЕН ИМПОРТ
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -335,6 +338,71 @@ class SiteAdapter:
             raise RuntimeError("bad_pass: не удалось войти")
             
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
+
+    async def collect(self, url_or_path, max_pages=5):
+        if not await self.is_logged():
+            await self.login()
+        
+        base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
+        rows, seen = [], set()
+        
+        if self.status_callback: await self.status_callback(f"🔍 Начинаю сбор: {base_url}\nСтраниц: {max_pages}")
+
+        empty_pages = 0
+
+        for page_num in range(1, max_pages + 1):
+            url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
+            if self.status_callback: await self.status_callback(f"📄 Страница {page_num}/{max_pages}: {url}\nСобрано: {len(rows)}")
+            try:
+                await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except Exception as e:
+                if self.status_callback: await self.status_callback(f"❌ Ошибка загрузки: {e}")
+                break
+            
+            try: await self.page.wait_for_selector('.card-post, article.card-post, .card-post-vip', timeout=15000)
+            except Exception: pass
+            
+            await asyncio.sleep(random.uniform(2, 3))
+
+            last_count = len(rows)
+            stagnant_rounds = 0
+            scroll_num = 0
+            
+            while True:
+                scroll_num += 1
+                await self.page.mouse.wheel(0, 3000)
+                await asyncio.sleep(random.uniform(1.0, 1.5))
+                
+                new_items = 0
+                for r in (await self.page.evaluate(self.cfg["card_js"]) or []):
+                    if r["listing_id"] in seen: continue
+                    seen.add(r["listing_id"])
+                    rows.append(r)
+                    new_items += 1
+                
+                if self.status_callback and scroll_num % 2 == 0:
+                    await self.status_callback(f"📄 Стр. {page_num}/{max_pages}, прокрутка {scroll_num}: +{new_items}, всего {len(rows)}")
+                
+                if new_items == 0:
+                    stagnant_rounds += 1
+                    if stagnant_rounds >= 5: break
+                else:
+                    stagnant_rounds = 0
+                
+                if len(rows) > last_count:
+                    last_count = len(rows)
+                    stagnant_rounds = 0
+            
+            if len(rows) == last_count:
+                empty_pages += 1
+                if empty_pages >= 2:
+                    if self.status_callback: await self.status_callback("⏹ 2 страницы подряд без новых целей — останавливаю сбор.")
+                    break
+            else:
+                empty_pages = 0
+                    
+        if self.status_callback: await self.status_callback(f"✅ ИТОГО собрано: {len(rows)}")
+        return rows
 
     async def send(self, target, text):
         p = await self.ctx.new_page()

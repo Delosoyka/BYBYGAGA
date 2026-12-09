@@ -31,8 +31,10 @@ FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 DAILY_CAP = int(os.getenv("DAILY_CAP", "1000"))
-DEFAULT_MIN_DELAY = int(os.getenv("MIN_DELAY", "60"))
-DEFAULT_MAX_DELAY = int(os.getenv("MAX_DELAY", "120"))
+
+# УСКОРЕННЫЕ ПАУЗЫ
+DEFAULT_MIN_DELAY = 10
+DEFAULT_MAX_DELAY = 15
 
 if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
 if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
@@ -147,6 +149,7 @@ async def claim_next_target(site):
         c.row_factory = aiosqlite.Row
         gender_filter = await get_setting("gender_filter", "any")
         
+        # ЖЕСТКАЯ ЗАЩИТА ОТ ДУБЛЕЙ
         query = """
             SELECT id FROM targets 
             WHERE site=? AND status='new' AND attempts<3 
@@ -519,38 +522,63 @@ class SiteAdapter:
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(2.0)
+            await p.wait_for_timeout(3000)
             
-            btn = await first_visible(p, self.cfg["chat_btn"], 8000)
+            btn = None
+            for sel in self.cfg["chat_btn"]:
+                try:
+                    loc = p.locator(sel).first
+                    await loc.wait_for(state="visible", timeout=5000)
+                    btn = loc
+                    break
+                except Exception: continue
+                
             if not btn: return False
+                
             await btn.click()
-            await asyncio.sleep(1.5)
+            await p.wait_for_timeout(2000)
             
-            box = await first_visible(p, self.cfg["input"], 5000)
+            box = None
+            for sel in self.cfg["input"]:
+                try:
+                    loc = p.locator(sel).first
+                    await loc.wait_for(state="visible", timeout=5000)
+                    box = loc
+                    break
+                except Exception: continue
+                
             if not box: return False
+                
             await box.click()
-            await p.keyboard.type(text, delay=10)
-            await asyncio.sleep(0.5)
+            await box.fill("")
+            await p.keyboard.type(text, delay=20)
+            await p.wait_for_timeout(1000)
             
-            send_btn = await first_visible(p, self.cfg["send"], 3000)
+            send_btn = None
+            for sel in self.cfg["send"]:
+                try:
+                    loc = p.locator(sel).first
+                    await loc.wait_for(state="visible", timeout=3000)
+                    send_btn = loc
+                    break
+                except Exception: continue
+                
             if send_btn:
-                if await send_btn.is_disabled():
-                    await p.keyboard.press("Space")
-                    await asyncio.sleep(0.2)
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-            
-            await asyncio.sleep(3.0)
-            
-            for s in self.cfg["sent_marker"]:
-                if await p.locator(s).count() > 0: return True
+                
+            await p.wait_for_timeout(3000)
             
             try:
                 input_val = await box.input_value()
-                if not input_val or input_val.strip() == "": return True
+                if not input_val or input_val.strip() == "":
+                    return True
             except Exception: pass
-            
+                
+            for s in self.cfg["sent_marker"]:
+                if await p.locator(s).count() > 0: return True
+                    
             return False
         except Exception:
             return False
@@ -591,10 +619,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await update_status("🔄 Пытаюсь авторизоваться...")
                     try:
-                        await asyncio.wait_for(ad.login(), timeout=120) # ЖЕСТКИЙ ТАЙМАУТ НА ЛОГИН
+                        await asyncio.wait_for(ad.login(), timeout=120)
                         await update_status("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку...")
                     except asyncio.TimeoutError:
-                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за 2 минуты. Возможно, капча.")
+                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за 2 минуты.")
                         await asyncio.sleep(60)
                         continue
                     except Exception as e:
@@ -628,10 +656,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     await update_status(status_text)
                     
                     try:
-                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=60) # ТАЙМАУТ НА ОТПРАВКУ
+                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=30)
                     except asyncio.TimeoutError:
                         ok = False
-                        await update_status("❌ ТАЙМАУТ при отправке сообщения.")
+                        await update_status("❌ ТАЙМАУТ при отправке.")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text_msg, h)

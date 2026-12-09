@@ -296,29 +296,32 @@ SITES = {
         "card_js": r"""
         () => {
           const out = [];
-          const links = Array.from(document.querySelectorAll('a[href*="/ru/"]'));
-          for (const a of links) {
-            const href = a.href.split('#')[0].split('?')[0];
+          const cards = document.querySelectorAll('article.card-post');
+          for (const card of cards) {
+            const linkEl = card.querySelector('a.card-post__link-wrap');
+            if (!linkEl) continue;
+            const href = linkEl.href.split('#')[0].split('?')[0];
             let path;
             try { path = new URL(href).pathname; } catch (e) { continue; }
-            const m = path.match(/_(\d+)$/);
+            const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/);
             if (!m) continue;
             const listing_id = m[1];
             if (out.find(r => r.listing_id === listing_id)) continue;
-            const card = a.closest('article.card-post') || a.closest('article');
             let uid = null, uname = "", uavatar = "";
-            if (card) {
-              const u = card.querySelector('a[href*="/user/"]');
-              if (u) {
-                const mm = (u.getAttribute('href') || '').match(/\/user\/(\d+)/);
-                if (mm) uid = mm[1];
-                const nameEl = u.querySelector('.card-post__user-name');
-                if (nameEl) uname = nameEl.textContent.trim();
-                const img = u.querySelector('img');
-                if (img) uavatar = img.src;
-              }
+            const userLink = card.querySelector('a.card-post__user');
+            if (userLink) {
+              const mm = (userLink.getAttribute('href') || '').match(/\/user\/(\d+)/);
+              if (mm) uid = mm[1];
+              const nameEl = userLink.querySelector('.card-post__user-name');
+              if (nameEl) uname = nameEl.textContent.trim();
+              const img = userLink.querySelector('img');
+              if (img) uavatar = img.src;
             }
-            let title = (a.getAttribute('title') || '').trim() || (card?.querySelector('.card-post__title')?.textContent || '').trim();
+            let title = (linkEl.getAttribute('title') || '').trim();
+            if (!title) {
+              const titleEl = card.querySelector('.card-post__title');
+              if (titleEl) title = titleEl.textContent.trim();
+            }
             out.push({ listing_id, target_user_id: uid || ('lst'+listing_id), title: title.slice(0,70), url: href, user_name: uname, user_avatar: uavatar });
           }
           return out;
@@ -479,8 +482,7 @@ class SiteAdapter:
             raise RuntimeError("bad_pass: не удалось войти")
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
-    # --- ОБНОВЛЕНО: Глубокий парсинг ---
-    async def collect(self, url_or_path, limit=10000, pages=100):
+    async def collect(self, url_or_path, limit=3000, pages=200):
         if not await self.is_logged():
             await self.login()
         
@@ -499,25 +501,33 @@ class SiteAdapter:
             
             await asyncio.sleep(random.uniform(1.5, 2.5))
             
-            # Прокручиваем страницу до конца, чтобы подгрузились все элементы (lazy load)
-            for _ in range(5):
-                await self.page.mouse.wheel(0, 3000)
-                await asyncio.sleep(0.5)
-                
-            # Добавляем спарсенные данные
-            new_items = 0
-            for r in (await self.page.evaluate(self.cfg["card_js"]) or []):
-                if r["listing_id"] in seen: continue
-                seen.add(r["listing_id"])
-                rows.append(r)
-                new_items += 1
+            last_count = len(rows)
+            stagnant_rounds = 0
             
-            # Если на странице не нашлось ничего нового, прекращаем парсинг
-            if new_items == 0 and page_num > 1:
-                break
+            while len(rows) < limit:
+                await self.page.mouse.wheel(0, 3000)
+                await asyncio.sleep(random.uniform(0.8, 1.5))
                 
+                new_items = 0
+                for r in (await self.page.evaluate(self.cfg["card_js"]) or []):
+                    if r["listing_id"] in seen: continue
+                    seen.add(r["listing_id"])
+                    rows.append(r)
+                    new_items += 1
+                
+                if new_items == 0:
+                    stagnant_rounds += 1
+                else:
+                    stagnant_rounds = 0
+                
+                if stagnant_rounds >= 10:
+                    break
+                
+                if len(rows) > last_count:
+                    last_count = len(rows)
+                    stagnant_rounds = 0
+                    
         return rows[:limit]
-    # --- КОНЕЦ ОБНОВЛЕНИЯ ---
 
     async def send(self, target, text):
         p = await self.ctx.new_page()
@@ -561,7 +571,6 @@ class SiteAdapter:
         finally:
             await p.close()
 
-# --- ОБНОВЛЕНО: Прогресс-бар и аккаунт-луп ---
 def make_progress_bar(current, total, length=10):
     if total == 0:
         return "[░░░░░░░░░░]"
@@ -578,7 +587,6 @@ async def account_loop(acc_id, stop, notify_chat_id):
         parse_mode="HTML"
     )
     
-    # Локальный лог последних отправок (храним последние 5)
     recent_sends = []
     
     async def update_status(text, add_send=None):
@@ -626,13 +634,11 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 while not stop.is_set():
                     if await today_count(acc_id) >= acc["daily_cap"]: break
                     
-                    # Получаем статистику
                     stats = await get_stats()
                     total_new = stats['targets_new']
                     sent_today = await today_count(acc_id)
                     limit_today = acc['daily_cap']
                     
-                    # Прогресс-бар для дневного лимита
                     bar = make_progress_bar(sent_today, limit_today)
                     
                     t = await claim_next_target(acc["site"])
@@ -662,7 +668,6 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         g_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
                         title = (t['title'] or "")[:30] + "..."
                         
-                        # Добавляем в лог отправок
                         await update_status(
                             f"✅ <b>Отправлено!</b> {g_icon} {uname}\nТовар: {title}", 
                             add_send=f"• {g_icon} {uname} — {title}"
@@ -678,7 +683,6 @@ async def account_loop(acc_id, stop, notify_chat_id):
         except Exception as e:
             await update_status(f"💥 ОШИБКА: {str(e)[:100]}")
             await asyncio.sleep(60)
-# --- КОНЕЦ ОБНОВЛЕНИЯ ---
 
 async def inbox_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
@@ -921,7 +925,7 @@ async def tgt_add(c: CallbackQuery, state: FSMContext):
 async def tgt_site(c: CallbackQuery, state: FSMContext):
     await state.update_data(site=c.data.split(":")[1])
     await state.set_state(AddTgt.data)
-    await c.message.edit_text("Пришли ссылку на категорию (например, https://gde.ru/tovari_dlya_detei):")
+    await c.message.edit_text("Пришли ссылку на категорию (например, https://leboard.ru/ru/elektronika):")
 
 @router.message(AddTgt.data)
 async def tgt_data(m: Message, state: FSMContext):
@@ -938,8 +942,7 @@ async def tgt_data(m: Message, state: FSMContext):
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
                 if line.strip():
-                    # Увеличено до 100 страниц и 10000 целей на категорию
-                    rows = await ad.collect(line.strip(), limit=10000, pages=100)
+                    rows = await ad.collect(line.strip(), limit=3000, pages=200)
                     total += await add_targets(d["site"], rows)
     except Exception as e:
         return await status_msg.edit_text(f"Ошибка: {str(e)[:100]}", reply_markup=menu())

@@ -31,7 +31,8 @@ FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 
-DAILY_CAP = int(os.getenv("DAILY_CAP", "10000")) # ЛИМИТА НЕТ
+# БЕЗ ЛИМИТА 20
+DAILY_CAP = int(os.getenv("DAILY_CAP", "10000"))
 
 DEFAULT_MIN_DELAY = 3
 DEFAULT_MAX_DELAY = 6
@@ -149,7 +150,11 @@ async def claim_next_target(site):
         c.row_factory = aiosqlite.Row
         gender_filter = await get_setting("gender_filter", "any")
         
-        query = "SELECT id FROM targets WHERE site=? AND status='new' AND attempts<3"
+        query = """
+            SELECT id FROM targets 
+            WHERE site=? AND status='new' AND attempts<3 
+            AND id NOT IN (SELECT target_id FROM sent)
+        """
         params = [site]
         
         if gender_filter != "any":
@@ -228,13 +233,13 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
-# КОРОТКИЕ ТЕКСТЫ
+# КОРОТКИЕ ЖИВЫЕ ТЕКСТЫ
 TEMPLATES = [
     "{Здравствуйте}! «%TITLE%» ещё актуально?",
     "{Добрый день}! По объявлению «%TITLE%» — ещё продаёте?",
-    "{Привет}! Увидела ваше объявление «%TITLE%». Ещё актуально?",
+    "{Привет!} Увидела ваше объявление «%TITLE%». Ещё актуально?",
     "{Здравствуйте}! «%TITLE%» ещё в силе?",
-    "{Добрый день}! Интересует «%TITLE%». Ещё актуально?"
+    "{Добрый день!} Интересует «%TITLE%». Ещё актуально?"
 ]
 CTA = [
     "Если да, напишите в тг: %TG%",
@@ -251,7 +256,7 @@ def render_message(title):
     tg = OWNER_TG or "телеграм"
     t = random.choice(TEMPLATES).replace("%TITLE%", (title or "ваше объявление")[:70])
     c = random.choice(CTA).replace("%TG%", tg)
-    return _spintax(f"{t}\n{c}\n{random.choice(TAILS)}")
+    return re.sub(r"\{[^{}]*\}", "", f"{t}\n{c}\n{random.choice(TAILS)}")
 
 async def make_message(target):
     title = target["title"] or "ваше объявление"
@@ -516,13 +521,12 @@ async def account_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
     site_name = SITE_TITLES.get(acc['site'], acc['site']) if acc else "?"
     
-    status_msg = await bot.send_message(notify_chat_id, f"🤖 Акк #{acc_id} ({site_name}): инициализация...", parse_mode="HTML")
+    status_msg = await bot.send_message(notify_chat_id, f"🤖 Акк #{acc_id} ({site_name}): Старт...", parse_mode="HTML")
     recent_sends = []
     
     async def update_status(text, add_send=None):
         nonlocal recent_sends
         if add_send: recent_sends.append(add_send)
-        
         log_text = "\n".join(recent_sends) if recent_sends else "Пока нет отправок."
         full_text = f"🤖 <b>Акк #{acc_id} ({site_name})</b>\n{text}\n\n<b>Отправки:</b>\n{log_text}"
         try:
@@ -533,73 +537,64 @@ async def account_loop(acc_id, stop, notify_chat_id):
         acc = await get_account(acc_id)
         if acc is None: return
         try:
-            if await today_count(acc_id) >= acc["daily_cap"]:
-                await asyncio.sleep(300)
-                continue
-
+            await update_status("🔄 Инициализация браузера...")
             async with SiteAdapter(acc, status_callback=update_status) as ad:
-                if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
-                    await update_status("🔄 Пытаюсь авторизоваться...")
+                await update_status("🔄 Проверяю вход на сайт...")
+                
+                try:
+                    is_logged = await asyncio.wait_for(ad.is_logged(), timeout=15)
+                except asyncio.TimeoutError:
+                    await update_status("❌ Таймаут проверки входа (15 сек).")
+                    is_logged = False
+                
+                if acc["status"] == "new" or not acc["state"] or not is_logged:
+                    await update_status("🔄 Сессия слетела. Пытаюсь авторизоваться...")
                     try:
                         await asyncio.wait_for(ad.login(), timeout=60)
-                        await update_status("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку...")
+                        await update_status("✅ УСПЕШНО ВОШЕЛ! Начинаю рассылку...")
                     except asyncio.TimeoutError:
-                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за минуту.")
+                        await update_status("❌ Таймаут входа (60 сек).")
                         await asyncio.sleep(60)
                         continue
                     except Exception as e:
-                        await update_status(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
-                        await asyncio.sleep(300)
+                        await update_status(f"❌ Ошибка входа: {str(e)[:100]}")
+                        await asyncio.sleep(60)
                         continue
                 else:
-                    await update_status("✅ Сессия активна. Начинаю рассылку...")
-
-                acc = await get_account(acc_id)
+                    await update_status("✅ Сессия активна. Ищу цели...")
 
                 while not stop.is_set():
                     if await today_count(acc_id) >= acc["daily_cap"]: break
                     
-                    stats = await get_stats()
-                    total_new = stats['targets_new']
-                    sent_today = await today_count(acc_id)
-                    limit_today = acc['daily_cap']
-                    
-                    bar = make_progress_bar(sent_today, limit_today)
-                    
                     t = await claim_next_target(acc["site"])
                     if t is None:
-                        await update_status(f"⚠️ Цели закончились.\n{bar} (Отправлено: {sent_today}/{limit_today})")
-                        await asyncio.sleep(60)
+                        await update_status("⚠️ Цели закончились.")
                         break
                     
                     text_msg, h = await make_message(t)
-                    
-                    status_text = f"📊 <b>Прогресс дня:</b> {bar} {sent_today}/{limit_today}\n📦 <b>Осталось целей:</b> {total_new}\n⏳ <b>Текущая цель:</b> {t['title'][:30]}..."
-                    await update_status(status_text)
+                    await update_status(f"⏳ Пишу: {t['title'][:30]}...")
                     
                     try:
-                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=20)
+                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=30)
                     except asyncio.TimeoutError:
                         ok = False
+                        await update_status("❌ Таймаут отправки (30 сек).")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text_msg, h)
                         await incr_today(acc_id)
-                        uname = t['user_name'] if t['user_name'] else "Неизвестный"
+                        uname = t['user_name'] or 'Юзер'
                         g_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
-                        title = (t['title'] or "")[:30] + "..."
-                        
-                        await update_status(f"✅ <b>Отправлено!</b> {g_icon} {uname}\nТовар: {title}", add_send=f"• {g_icon} {uname} — {title}")
+                        await update_status(f"✅ Отправлено: {g_icon} {uname}", add_send=f"• {g_icon} {uname} — {t['title'][:20]}")
                     else:
                         await mark_target(t["id"], "failed")
-                        await update_status(f"⚠️ Не смог отправить (кнопка не найдена).")
+                        await update_status(f"⚠️ Не смог отправить: {t['user_name'] or 'Юзер'}")
 
-                    min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
-                    max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
-                    await asyncio.sleep(random.uniform(min_d, max_d))
+                    await asyncio.sleep(random.uniform(DEFAULT_MIN_DELAY, DEFAULT_MAX_DELAY))
+                    
         except Exception as e:
             await update_status(f"💥 ОШИБКА: {str(e)[:100]}")
-            await asyncio.sleep(60)
+            await asyncio.sleep(10)
 
 async def inbox_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)

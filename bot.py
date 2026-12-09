@@ -32,8 +32,8 @@ FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 DAILY_CAP = int(os.getenv("DAILY_CAP", "50"))
-DEFAULT_MIN_DELAY = 40  
-DEFAULT_MAX_DELAY = 90  
+DEFAULT_MIN_DELAY = 60  
+DEFAULT_MAX_DELAY = 120  
 
 if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
 if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
@@ -42,60 +42,26 @@ fernet = Fernet(FERNET_KEY.encode())
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  owner_id INTEGER NOT NULL,
-  site TEXT NOT NULL,
-  login TEXT NOT NULL,
-  pass_enc TEXT NOT NULL,
-  proxy TEXT,
-  state TEXT,
-  status TEXT NOT NULL DEFAULT 'new',
-  daily_cap INTEGER NOT NULL DEFAULT 50,
-  cooldown_until INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, site TEXT NOT NULL, login TEXT NOT NULL,
+  pass_enc TEXT NOT NULL, proxy TEXT, state TEXT, status TEXT NOT NULL DEFAULT 'new',
+  daily_cap INTEGER NOT NULL DEFAULT 50, cooldown_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   UNIQUE(site, login)
 );
 CREATE TABLE IF NOT EXISTS targets(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  site TEXT NOT NULL,
-  target_user_id TEXT NOT NULL,
-  listing_id TEXT,
-  title TEXT,
-  url TEXT,
-  user_name TEXT,
-  user_avatar TEXT,
-  gender TEXT,
-  status TEXT NOT NULL DEFAULT 'new',
-  attempts INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  UNIQUE(site, target_user_id)
+  id INTEGER PRIMARY KEY AUTOINCREMENT, site TEXT NOT NULL, target_user_id TEXT NOT NULL, listing_id TEXT,
+  title TEXT, url TEXT, user_name TEXT, user_avatar TEXT, gender TEXT, status TEXT NOT NULL DEFAULT 'new',
+  attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, UNIQUE(site, target_user_id)
 );
 CREATE TABLE IF NOT EXISTS sent(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  target_id INTEGER NOT NULL UNIQUE,
-  account_id INTEGER NOT NULL,
-  text TEXT NOT NULL,
-  text_hash TEXT NOT NULL,
-  ts INTEGER NOT NULL
+  id INTEGER PRIMARY KEY AUTOINCREMENT, target_id INTEGER NOT NULL UNIQUE, account_id INTEGER NOT NULL,
+  text TEXT NOT NULL, text_hash TEXT NOT NULL, ts INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_sent_hash ON sent(text_hash);
-CREATE TABLE IF NOT EXISTS counters(
-  account_id INTEGER NOT NULL,
-  day TEXT NOT NULL,
-  n INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(account_id, day)
-);
-CREATE TABLE IF NOT EXISTS settings(
-  key TEXT PRIMARY KEY,
-  value TEXT
-);
+CREATE TABLE IF NOT EXISTS counters(account_id INTEGER NOT NULL, day TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id, day));
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS chat_messages(
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  account_id INTEGER NOT NULL,
-  user_id TEXT NOT NULL,
-  tg_message_id INTEGER NOT NULL,
-  text TEXT NOT NULL,
-  ts INTEGER NOT NULL
+  id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+  tg_message_id INTEGER NOT NULL, text TEXT NOT NULL, ts INTEGER NOT NULL
 );
 """
 
@@ -147,6 +113,17 @@ async def set_account(acc_id, **kw):
     async with aiosqlite.connect(DB_PATH) as c:
         await c.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*kw.values(), acc_id))
         await c.commit()
+
+# ---------------- ОПРЕДЕЛЕНИЕ ПОЛА ----------------
+FEMALE_NAMES = ["анна", "мария", "елена", "ольга", "наталья", "ирина", "татьяна", "светлана", "юлия", "екатерина", "дарья", "анастасия", "виктория", "евгения", "валентина", "галина", "людмила", "марина", "вера", "любовь"]
+MALE_NAMES = ["александр", "дмитрий", "максим", "сергей", "андрей", "алексей", "артем", "илья", "кирилл", "михаил", "никита", "матвей", "роман", "егор", "иван", "павел", "евгений", "владимир", "николай"]
+
+def determine_gender(name):
+    if not name: return "unknown"
+    name_lower = name.lower().strip()
+    if any(f in name_lower for f in FEMALE_NAMES): return "female"
+    if any(m in name_lower for m in MALE_NAMES): return "male"
+    return "unknown"
 
 async def add_targets(site, rows):
     added = 0
@@ -224,16 +201,7 @@ async def get_stats():
             out[name] = (await cur.fetchone())[0]
         return out
 
-FEMALE_NAMES = ["анна", "мария", "елена", "ольга", "наталья", "ирина", "татьяна", "светлана", "юлия", "екатерина", "дарья", "анастасия", "виктория", "евгения", "валентина", "галина", "людмила", "марина", "вера", "любовь"]
-MALE_NAMES = ["александр", "дмитрий", "максим", "сергей", "андрей", "алексей", "артем", "илья", "кирилл", "михаил", "никита", "матвей", "роман", "егор", "иван", "павел", "евгений", "владимир", "николай"]
-
-def determine_gender(name):
-    if not name: return "unknown"
-    name_lower = name.lower().strip()
-    if any(f in name_lower for f in FEMALE_NAMES): return "female"
-    if any(m in name_lower for m in MALE_NAMES): return "male"
-    return "unknown"
-
+# ---------------- ТЕКСТЫ ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
 
@@ -277,6 +245,7 @@ async def make_message(target):
     text = render_message(title)
     return text, text_hash(text)
 
+# ---------------- ПЛОЩАДКА ----------------
 SITES = {
     "leboard": {
         "base": "https://leboard.ru",
@@ -402,32 +371,44 @@ class SiteAdapter:
 
     async def login(self):
         await self.page.goto(self.cfg["login_url"], wait_until="domcontentloaded")
-        await asyncio.sleep(random.uniform(1, 2))
-        login = await first_visible(self.page, self.cfg["login_fields"], 8000)
-        if login:
-            await login.click()
-            await self.page.keyboard.type(self.acc["login"], delay=30)
-            await asyncio.sleep(0.5)
-            pwd = await first_visible(self.page, self.cfg["pass_fields"], 8000)
-            if pwd:
-                await pwd.click()
-                await self.page.keyboard.type(acc_password(self.acc), delay=30)
-                btn = await first_visible(self.page, self.cfg["submit"], 5000)
-                if btn: await btn.click()
-                else: await self.page.keyboard.press("Enter")
         await asyncio.sleep(random.uniform(2, 4))
+        
+        login = await first_visible(self.page, self.cfg["login_fields"], 15000)
+        if not login:
+            raise RuntimeError("login: не нашёл поле почты")
+            
+        await login.click()
+        await self.page.keyboard.type(self.acc["login"], delay=30)
+        await asyncio.sleep(0.5)
+        
+        pwd = await first_visible(self.page, self.cfg["pass_fields"], 8000)
+        if not pwd:
+            raise RuntimeError("login: не нашёл поле пароля")
+            
+        await pwd.click()
+        await self.page.keyboard.type(acc_password(self.acc), delay=30)
+        btn = await first_visible(self.page, self.cfg["submit"], 5000)
+        
+        if btn: await btn.click()
+        else: await self.page.keyboard.press("Enter")
+        
+        await asyncio.sleep(random.uniform(3, 6))
         if not await self.is_logged():
             await set_account(self.acc["id"], status="bad_pass")
-            raise RuntimeError("bad_pass")
+            raise RuntimeError("bad_pass: не удалось войти (неверный пароль?)")
+            
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
     async def collect(self, url_or_path, limit=500, pages=10):
+        if not await self.is_logged():
+            await self.login()
+
         base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
         rows, seen = [], set()
         for page_num in range(1, max(pages, 1) + 1):
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
             await self.page.goto(url, wait_until="domcontentloaded")
-            await asyncio.sleep(random.uniform(1, 2))
+            await asyncio.sleep(random.uniform(2, 3))
             for _ in range(2):
                 await self.page.mouse.wheel(0, 2000)
                 await asyncio.sleep(0.5)
@@ -442,11 +423,11 @@ class SiteAdapter:
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded")
-            await asyncio.sleep(1.5)
-            btn = await first_visible(p, self.cfg["chat_btn"], 5000)
+            await asyncio.sleep(2.0)
+            btn = await first_visible(p, self.cfg["chat_btn"], 8000)
             if not btn: return False
             await btn.click()
-            await asyncio.sleep(1)
+            await asyncio.sleep(1.5)
             box = await first_visible(p, self.cfg["input"], 5000)
             if not box: return False
             await box.click()
@@ -460,7 +441,7 @@ class SiteAdapter:
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2.0)
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
             return False
@@ -480,6 +461,7 @@ class SiteAdapter:
         finally:
             await p.close()
 
+# ---------------- ВОРКЕРЫ ----------------
 async def account_loop(acc_id, stop, notify_chat_id):
     async def log(text, target=None):
         msg_text = f"🤖 Акк #{acc_id}: {text}"
@@ -488,8 +470,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 await bot.send_photo(chat_id=notify_chat_id, photo=target["user_avatar"], caption=msg_text, parse_mode="HTML")
             else:
                 await bot.send_message(notify_chat_id, msg_text)
-        except Exception as e:
-            print(f"Telegram send error: {e}")
+        except Exception: pass
 
     while not stop.is_set():
         acc = await get_account(acc_id)
@@ -499,14 +480,19 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 await asyncio.sleep(300)
                 continue
 
-            await log("Запускаю браузер...")
             async with SiteAdapter(acc) as ad:
-                if acc["status"] == "new" or not acc["state"]:
-                    await log("Авторизуюсь...")
-                    await ad.login()
-                elif not await ad.is_logged():
-                    await log("Сессия слетела, авторизуюсь заново...")
-                    await ad.login()
+                # ЖЕСТКИЙ ЛОГИН ПРИ СТАРТЕ
+                if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
+                    await log("🔄 Пытаюсь авторизоваться...")
+                    try:
+                        await ad.login()
+                        await log("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку.")
+                    except Exception as e:
+                        await log(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
+                        await asyncio.sleep(300) # Ждем 5 мин и пробуем снова
+                        continue
+                else:
+                    await log("✅ Сессия активна. Начинаю рассылку.")
                 
                 acc = await get_account(acc_id)
 
@@ -515,11 +501,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     
                     t = await claim_next_target(acc["site"])
                     if t is None: 
-                        await log("Нет новых целей в базе! Добавь цели.")
+                        await log("⚠️ Цели закончились. Добавь новые.")
                         await asyncio.sleep(60)
                         break
 
-                    await log(f"Взял цель: {(t['title'] or '')[:30]}...")
                     text, h = await make_message(t)
                     
                     try:
@@ -531,20 +516,18 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     if ok:
                         await save_sent(t["id"], acc_id, text, h)
                         n = await incr_today(acc_id)
-                        await log(f"✅ УСПЕХ! Написал: <b>{t['user_name']}</b>", target=t)
+                        await log(f"✅ Написал: <b>{t['user_name']}</b>", target=t)
                     else:
                         await mark_target(t["id"], "failed")
                         await log(f"⚠️ Не смог отправить (кнопка не найдена).")
 
                     min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
                     max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
-                    delay = random.uniform(min_d, max_d)
-                    await log(f"Пауза {int(delay)} сек...")
-                    await asyncio.sleep(delay)
+                    await asyncio.sleep(random.uniform(min_d, max_d))
                     
         except Exception as e:
-            await log(f"💥 КРИТИЧЕСКАЯ ОШИБКА: {str(e)[:100]}")
-            await asyncio.sleep(30)
+            await log(f"💥 ОШИБКА: {str(e)[:100]}")
+            await asyncio.sleep(60)
 
 async def inbox_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
@@ -572,6 +555,7 @@ async def inbox_loop(acc_id, stop, notify_chat_id):
         except Exception: pass
         await asyncio.sleep(120)
 
+# ---------------- ТЕЛЕГРАМ ----------------
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 router = Router()
 TASKS, STOPS = {}, {}
@@ -644,7 +628,7 @@ class AddTgt(StatesGroup): site = State(); data = State()
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Бот готов к работе. Запустите его и смотрите отчеты.", reply_markup=menu())
+    await m.answer("Бот готов к работе. Нажмите Старт.", reply_markup=menu())
 
 @router.callback_query(F.data == "back_to_menu")
 async def back_to_menu(c: CallbackQuery, state: FSMContext):

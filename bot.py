@@ -113,7 +113,6 @@ async def db_init():
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('gender_filter', 'any')")
         await c.commit()
 
-# (Остальные функции работы с БД остаются без изменений)
 async def get_setting(key, default):
     async with aiosqlite.connect(DB_PATH) as c:
         cur = await c.execute("SELECT value FROM settings WHERE key=?", (key,))
@@ -315,7 +314,7 @@ SITES = {
         "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea'],
         "send": ['#submitMessage', 'button:has-text("Отправить")'],
         "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
-        "inbox_url": "https://leboard.ru/ru/messages", # Ссылка на сообщения
+        "inbox_url": "https://leboard.ru/ru/messages",
     },
 }
 
@@ -354,17 +353,13 @@ CARD_JS = r"""
 }
 """
 
-# Парсер для входящих сообщений (ищет чаты в списке)
 INBOX_JS = r"""
 () => {
     const out = [];
-    // На сайте Leboard в мобильной версии чаты могут быть в списке. Ищем блоки.
     const items = document.querySelectorAll('.chat-list__item, .messages-list__item, a[href*="/chat/"]');
     for (const el of items) {
         const href = el.href || "";
         const text = el.innerText || "";
-        // Тут нужно вытащить ID чата и ID пользователя. Поскольку верстка может меняться, 
-        // мы ищем ссылки и текст последнего сообщения.
         out.push({ link: href, text: text });
     }
     return out;
@@ -504,13 +499,10 @@ class SiteAdapter:
             await p.close()
 
     async def get_new_messages(self):
-        """Проверяет новые сообщения в личном кабинете"""
         p = await self.ctx.new_page()
         try:
             await p.goto(self.cfg["inbox_url"], wait_until="domcontentloaded")
             await asyncio.sleep(2)
-            # Здесь сложный парсинг, так как нужно найти непрочитанные сообщения.
-            # Для упрощения ищем ссылки на чаты и текст.
             items = await p.evaluate(INBOX_JS)
             return items
         except Exception:
@@ -519,16 +511,15 @@ class SiteAdapter:
             await p.close()
 
 # ---------------- ВОРКЕР РАССЫЛКИ ----------------
-async def account_loop(acc_id, stop, notify=None):
+async def account_loop(acc_id, stop, notify_chat_id):
     async def log(text, target=None):
-        if notify:
-            msg_text = f"🤖 Акк #{acc_id}: {text}"
-            if target and target["user_avatar"]:
-                try:
-                    await bot.send_photo(chat_id=notify.chat_id, photo=target["user_avatar"], caption=msg_text, parse_mode="HTML")
-                    return
-                except Exception: pass
-            await notify(msg_text)
+        msg_text = f"🤖 Акк #{acc_id}: {text}"
+        if target and target["user_avatar"]:
+            try:
+                await bot.send_photo(chat_id=notify_chat_id, photo=target["user_avatar"], caption=msg_text, parse_mode="HTML")
+                return
+            except Exception: pass
+        await bot.send_message(notify_chat_id, msg_text)
 
     while not stop.is_set():
         acc = await get_account(acc_id)
@@ -574,11 +565,9 @@ async def account_loop(acc_id, stop, notify=None):
 
 # ---------------- ВОРКЕР ВХОДЯЩИХ ----------------
 async def inbox_loop(acc_id, stop, notify_chat_id):
-    """Проверяет новые сообщения и присылает их в ТГ"""
     acc = await get_account(acc_id)
     if not acc: return
     
-    last_checked = time.time() - 3600 # Проверяем за последний час при старте
     seen_hashes = set()
 
     while not stop.is_set():
@@ -592,19 +581,15 @@ async def inbox_loop(acc_id, stop, notify_chat_id):
                     msg_text = m.get("text", "").strip()
                     if not msg_text or len(msg_text) < 2: continue
                     
-                    # Хэшируем текст, чтобы не отправлять одно и то же
                     h = hashlib.md5((msg_text + m.get("link", "")).encode()).hexdigest()
                     if h in seen_hashes: continue
                     seen_hashes.add(h)
                     
-                    # Отправляем тебе в ТГ
-                    # Здесь мы отправляем текст и сохраняем ID сообщения, чтобы ты мог на него ответить
                     sent_msg = await bot.send_message(
                         chat_id=notify_chat_id,
                         text=f"💬 <b>Новое сообщение</b> (Акк #{acc_id}):\n\n{msg_text}\n\n<i>Ответьте на это сообщение, чтобы написать пользователю.</i>"
                     )
                     
-                    # Сохраняем связь: tg_message_id -> user_id
                     async with aiosqlite.connect(DB_PATH) as c:
                         await c.execute("INSERT INTO chat_messages(account_id, user_id, tg_message_id, text, ts) VALUES(?,?,?,?,?)",
                                         (acc_id, m.get("link", "unknown"), sent_msg.message_id, msg_text, int(time.time())))
@@ -613,15 +598,21 @@ async def inbox_loop(acc_id, stop, notify_chat_id):
         except Exception as e:
             print(f"Inbox error: {e}")
         
-        await asyncio.sleep(120) # Проверяем каждые 2 минуты
+        await asyncio.sleep(120)
 
-# ---------------- ОТВЕТ НА СООБЩЕНИЕ ИЗ ТГ ----------------
+# ---------------- ТЕЛЕГРАМ ----------------
+bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+router = Router()
+TASKS = {}
+STOPS = {}
+SITE_TITLES = {"leboard": "Leboard.ru"}
+
+# ВАЖНО: Обработчик ответов находится ПОСЛЕ создания router
 @router.message(F.reply_to_message)
 async def handle_reply(m: Message):
     tg_msg_id = m.reply_to_message.message_id
     reply_text = m.text.strip()
     
-    # Ищем, на какое сообщение ты ответил
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         cur = await c.execute("SELECT * FROM chat_messages WHERE tg_message_id=?", (tg_msg_id,))
@@ -642,18 +633,14 @@ async def handle_reply(m: Message):
             if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                 await ad.login()
             
-            # Здесь мы должны открыть конкретный чат (ссылку на который сохранили в user_id)
-            # Предположим, ссылка на чат сохранена в user_id
             chat_url = chat_msg["user_id"]
             if not chat_url.startswith("http"):
-                # Если это ID, пробуем сформировать ссылку (нужно угадать структуру)
                 chat_url = f"https://leboard.ru/ru/chat/{chat_url}"
                 
             p = await ad.ctx.new_page()
             await p.goto(chat_url, wait_until="domcontentloaded")
             await asyncio.sleep(2)
             
-            # Ищем поле ввода
             box = await first_visible(p, ad.cfg["input"], 5000)
             if not box:
                 await p.close()
@@ -676,13 +663,6 @@ async def handle_reply(m: Message):
         
     except Exception as e:
         await m.answer(f"❌ Ошибка отправки: {str(e)[:100]}")
-
-# ---------------- ТЕЛЕГРАМ (Основное меню) ----------------
-bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-router = Router()
-TASKS = {}
-STOPS = {}
-SITE_TITLES = {"leboard": "Leboard.ru"}
 
 def menu():
     kb = InlineKeyboardBuilder()
@@ -868,13 +848,11 @@ async def tgt_data(m: Message, state: FSMContext):
 async def run(c: CallbackQuery):
     started = 0
     for a in await accounts_of(c.from_user.id):
-        if a["id"] in TASKS and not TASKS[a["id"]].done():
+        if f"send_{a['id']}" in TASKS and not TASKS[f"send_{a['id']}"].done():
             continue
         stop = asyncio.Event()
         STOPS[a["id"]] = stop
-        # Запускаем рассылку
-        TASKS[f"send_{a['id']}"] = asyncio.create_task(account_loop(a["id"], stop, notify_chat_id=c.from_user.id))
-        # Запускаем прослушку чатов
+        TASKS[f"send_{a['id']}"] = asyncio.create_task(account_loop(a["id"], stop, c.from_user.id))
         TASKS[f"inbox_{a['id']}"] = asyncio.create_task(inbox_loop(a["id"], stop, c.from_user.id))
         started += 1
     await c.message.edit_text(f"Запущено аккаунтов: {started} (Рассылка + Чтение ответов)", reply_markup=menu())

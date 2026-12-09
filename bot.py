@@ -20,7 +20,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, BufferedInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -403,7 +403,7 @@ def proxy_cfg(p):
     return cfg
 
 class SiteAdapter:
-    def __init__(self, acc, status_callback=None):
+    def __init__(self, acc, status_callback=None, screenshot_chat_id=None):
         self.acc = acc
         self.cfg = SITES[acc["site"]]
         self._pw = None
@@ -411,6 +411,7 @@ class SiteAdapter:
         self.ctx = None
         self.page = None
         self.status_callback = status_callback
+        self.screenshot_chat_id = screenshot_chat_id
 
     async def __aenter__(self):
         self._pw = await async_playwright().start()
@@ -511,6 +512,20 @@ class SiteAdapter:
             
             await asyncio.sleep(random.uniform(1.5, 2.5))
             
+            # --- ДЕБАГ: Скриншот первой страницы ---
+            if page_num == 1 and self.screenshot_chat_id:
+                try:
+                    screenshot_bytes = await self.page.screenshot(full_page=False)
+                    await bot.send_photo(
+                        chat_id=self.screenshot_chat_id,
+                        photo=BufferedInputFile(screenshot_bytes, filename="debug_parse.png"),
+                        caption="📸 Скриншот страницы парсинга (первая страница)"
+                    )
+                    print("[DEBUG] Скриншот отправлен в Telegram")
+                except Exception as e:
+                    print(f"[DEBUG] Не удалось отправить скриншот: {e}")
+            # ------------------------------------------
+
             last_count = len(rows)
             stagnant_rounds = 0
             scroll_num = 0
@@ -966,7 +981,7 @@ async def tgt_data(m: Message, state: FSMContext):
 
     total = 0
     try:
-        async with SiteAdapter(acc, status_callback=update_parse_status) as ad:
+        async with SiteAdapter(acc, status_callback=update_parse_status, screenshot_chat_id=m.chat.id) as ad:
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
                 if line.strip():

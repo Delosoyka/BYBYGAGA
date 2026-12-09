@@ -6,6 +6,7 @@ import os
 import random
 import re
 import time
+from urllib.parse import urlparse
 
 import aiosqlite
 from cryptography.fernet import Fernet
@@ -16,7 +17,7 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup  # <--- ДОБАВЛЕН ИМПОРТ
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -24,11 +25,14 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-FERNET_KEY = os.getenv("FERNET_KEY", "")
+ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
 OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip()
+FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
-DAILY_CAP = int(os.getenv("DAILY_CAP", "10000"))
+
+# УБРАЛИ ОГРАНИЧЕНИЕ 20
+DAILY_CAP = 10000 
 
 DEFAULT_MIN_DELAY = 3
 DEFAULT_MAX_DELAY = 6
@@ -70,6 +74,8 @@ async def db_init():
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('min_delay', ?)", (str(DEFAULT_MIN_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('max_delay', ?)", (str(DEFAULT_MAX_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('gender_filter', 'any')")
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('parse_filter', 'new')")
+        await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('parse_pages', '5')")
         await c.commit()
 
 async def get_setting(key, default):
@@ -78,11 +84,29 @@ async def get_setting(key, default):
         row = await cur.fetchone()
         return row[0] if row else default
 
+async def set_setting(key, value):
+    async with aiosqlite.connect(DB_PATH) as c:
+        await c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)", (key, str(value)))
+        await c.commit()
+
+async def add_account(owner_id, site, login, password, proxy=None):
+    async with aiosqlite.connect(DB_PATH) as c:
+        cur = await c.execute(
+            "INSERT OR REPLACE INTO accounts(owner_id,site,login,pass_enc,proxy,daily_cap,created_at) VALUES(?,?,?,?,?,?,?)",
+            (owner_id, site, login, fernet.encrypt(password.encode()).decode(), proxy, DAILY_CAP, int(time.time())))
+        await c.commit()
+        return cur.lastrowid
+
 async def get_account(acc_id):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         cur = await c.execute("SELECT * FROM accounts WHERE id=?", (acc_id,))
         return await cur.fetchone()
+
+async def del_account(acc_id):
+    async with aiosqlite.connect(DB_PATH) as c:
+        await c.execute("DELETE FROM accounts WHERE id=?", (acc_id,))
+        await c.commit()
 
 async def accounts_of(owner_id):
     async with aiosqlite.connect(DB_PATH) as c:
@@ -99,16 +123,48 @@ async def set_account(acc_id, **kw):
         await c.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*kw.values(), acc_id))
         await c.commit()
 
+FEMALE_NAMES = ["анна", "мария", "елена", "ольга", "наталья", "ирина", "татьяна", "светлана", "юлия", "екатерина", "дарья", "анастасия", "виктория", "евгения", "валентина", "галина", "людмила", "марина", "вера", "любовь"]
+MALE_NAMES = ["александр", "дмитрий", "максим", "сергей", "андрей", "алексей", "артем", "илья", "кирилл", "михаил", "никита", "матвей", "роман", "егор", "иван", "павел", "евгений", "владимир", "николай"]
+
+def determine_gender(name):
+    if not name: return "unknown"
+    name_lower = name.lower().strip()
+    if any(f in name_lower for f in FEMALE_NAMES): return "female"
+    if any(m in name_lower for m in MALE_NAMES): return "male"
+    return "unknown"
+
+async def add_targets(site, rows):
+    added = 0
+    async with aiosqlite.connect(DB_PATH) as c:
+        for r in rows:
+            gender = determine_gender(r.get("user_name", ""))
+            cur = await c.execute(
+                "INSERT OR IGNORE INTO targets(site,target_user_id,listing_id,title,url,user_name,user_avatar,gender,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (site, str(r["target_user_id"]), r.get("listing_id"), r.get("title"), r.get("url"), r.get("user_name"), r.get("user_avatar"), gender, int(time.time())))
+            added += cur.rowcount
+        await c.commit()
+    return added
+
 async def claim_next_target(site):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
-        # Берем только тех, кому НЕ ПИСАЛИ
-        cur = await c.execute("""
+        gender_filter = await get_setting("gender_filter", "any")
+        
+        # ЖЕСТКАЯ ЗАЩИТА ОТ ДУБЛЕЙ
+        query = """
             SELECT id FROM targets 
             WHERE site=? AND status='new' AND attempts<3 
             AND id NOT IN (SELECT target_id FROM sent)
-            ORDER BY id LIMIT 1
-        """, (site,))
+        """
+        params = [site]
+        
+        if gender_filter != "any":
+            query += " AND gender=?"
+            params.append(gender_filter)
+            
+        query += " ORDER BY id LIMIT 1"
+        
+        cur = await c.execute(query, tuple(params))
         row = await cur.fetchone()
         if not row: return None
         
@@ -136,6 +192,11 @@ async def save_sent(target_id, account_id, text, text_hash):
                         (target_id, account_id, text, text_hash, int(time.time())))
         await c.execute("UPDATE targets SET status='sent' WHERE id=?", (target_id,))
         await c.commit()
+
+async def text_used(text_hash):
+    async with aiosqlite.connect(DB_PATH) as c:
+        cur = await c.execute("SELECT 1 FROM sent WHERE text_hash=?", (text_hash,))
+        return await cur.fetchone() is not None
 
 async def incr_today(acc_id):
     day = time.strftime("%Y-%m-%d")
@@ -173,6 +234,7 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
+# НОВЫЕ ЖИВЫЕ ТЕКСТЫ
 TEMPLATES = [
     "{Добрый день|Здравствуйте}! {Извините за беспокойство|Простите, что отвлекаю}, «%TITLE%» ещё {актуально|в силе|продается}?",
     "{Здравствуйте|Привет}! {Увидела|Заметила} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии}? {Простите, если не вовремя|Извините за беспокойство}.",
@@ -200,6 +262,10 @@ def render_message(title):
 
 async def make_message(target):
     title = target["title"] or "ваше объявление"
+    for _ in range(40):
+        text = render_message(title)
+        h = text_hash(text)
+        if not await text_used(h): return text, h
     text = render_message(title)
     return text, text_hash(text)
 
@@ -212,7 +278,11 @@ SITES = {
         "submit": ['form[action="/auth/login"] input[name="go-login"]', 'input[type="submit"][value="Войти"]'],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
-        "chat_btn": ['button.post-mobile__send-msg', 'button:has-text("Написать сообщение")', 'button:has-text("Написать")', 'a:has-text("Написать")', '.js-event[data-event*="message"]'],
+        "chat_btn": [
+            'button:has-text("Написать сообщение")', 'a:has-text("Написать сообщение")',
+            'button:has-text("Написать")', 'a:has-text("Написать")',
+            '.post-mobile__send-msg', 'button.post-mobile__send-msg'
+        ],
         "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea', 'input[type="text"][name="message"]'],
         "send": ['#submitMessage', 'button:has-text("Отправить")', 'input[type="submit"][value="Отправить"]'],
         "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
@@ -265,6 +335,14 @@ async def first_visible(page, selectors, timeout=5000):
         except Exception: continue
     return None
 
+def proxy_cfg(p):
+    if not p: return None
+    if "://" not in p: p = "http://" + p
+    u = urlparse(p)
+    cfg = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
+    if u.username: cfg["username"] = u.username; cfg["password"] = u.password or ""
+    return cfg
+
 class SiteAdapter:
     def __init__(self, acc, status_callback=None):
         self.acc = acc
@@ -279,6 +357,8 @@ class SiteAdapter:
         self._pw = await async_playwright().start()
         self.browser = await self._pw.chromium.launch(headless=HEADLESS, args=["--no-sandbox", "--disable-dev-shm-usage"])
         kwargs = dict(user_agent=random.choice(UAS), viewport={"width": 1280, "height": 720}, locale="ru-RU")
+        pc = proxy_cfg(self.acc["proxy"])
+        if pc: kwargs["proxy"] = pc
         if self.acc["state"]: kwargs["storage_state"] = json.loads(self.acc["state"])
         self.ctx = await self.browser.new_context(**kwargs)
         self.page = await self.ctx.new_page()

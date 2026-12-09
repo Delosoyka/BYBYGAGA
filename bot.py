@@ -30,11 +30,11 @@ OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip()
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
-DAILY_CAP = int(os.getenv("DAILY_CAP", "1000"))
+DAILY_CAP = int(os.getenv("DAILY_CAP", "10000"))
 
-# ДЕФОЛТНЫЕ ПАУЗЫ (МОЖНО ИЗМЕНИТЬ В НАСТРОЙКАХ)
-DEFAULT_MIN_DELAY = 10
-DEFAULT_MAX_DELAY = 15
+# БЫСТРАЯ ПАУЗА
+DEFAULT_MIN_DELAY = 3
+DEFAULT_MAX_DELAY = 6
 
 if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
 if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
@@ -45,7 +45,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER NOT NULL, site TEXT NOT NULL, login TEXT NOT NULL,
   pass_enc TEXT NOT NULL, proxy TEXT, state TEXT, status TEXT NOT NULL DEFAULT 'new',
-  daily_cap INTEGER NOT NULL DEFAULT 1000, cooldown_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
+  daily_cap INTEGER NOT NULL DEFAULT 10000, cooldown_until INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL,
   UNIQUE(site, login)
 );
 CREATE TABLE IF NOT EXISTS targets(
@@ -144,26 +144,15 @@ async def add_targets(site, rows):
         await c.commit()
     return added
 
+# БЕЗ ЗАЩИТЫ ОТ ПОВТОРОВ (как просила)
 async def claim_next_target(site):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
-        gender_filter = await get_setting("gender_filter", "any")
-        
-        # Берем только тех, кому НЕ ПИСАЛИ
-        query = """
+        cur = await c.execute("""
             SELECT id FROM targets 
             WHERE site=? AND status='new' AND attempts<3 
-            AND id NOT IN (SELECT target_id FROM sent)
-        """
-        params = [site]
-        
-        if gender_filter != "any":
-            query += " AND gender=?"
-            params.append(gender_filter)
-            
-        query += " ORDER BY id LIMIT 1"
-        
-        cur = await c.execute(query, tuple(params))
+            ORDER BY id LIMIT 1
+        """, (site,))
         row = await cur.fetchone()
         if not row: return None
         
@@ -233,6 +222,7 @@ def _spintax(text):
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
 
+# ЖИВЫЕ ШАБЛОНЫ
 TEMPLATES = [
     "{Добрый день|Здравствуйте}! {Извините за беспокойство|Простите, что отвлекаю}, «%TITLE%» ещё {актуально|в силе|продается}?",
     "{Здравствуйте|Привет}! {Увидела|Заметила} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии}? {Простите, если не вовремя|Извините за беспокойство}.",
@@ -260,10 +250,6 @@ def render_message(title):
 
 async def make_message(target):
     title = target["title"] or "ваше объявление"
-    for _ in range(40):
-        text = render_message(title)
-        h = text_hash(text)
-        if not await text_used(h): return text, h
     text = render_message(title)
     return text, text_hash(text)
 
@@ -276,11 +262,7 @@ SITES = {
         "submit": ['form[action="/auth/login"] input[name="go-login"]', 'input[type="submit"][value="Войти"]'],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
-        "chat_btn": [
-            'button:has-text("Написать сообщение")', 'a:has-text("Написать сообщение")',
-            'button:has-text("Написать")', 'a:has-text("Написать")',
-            '.post-mobile__send-msg', 'button.post-mobile__send-msg'
-        ],
+        "chat_btn": ['button.post-mobile__send-msg', 'button:has-text("Написать сообщение")', 'button:has-text("Написать")', 'a:has-text("Написать")', '.js-event[data-event*="message"]'],
         "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea', 'input[type="text"][name="message"]'],
         "send": ['#submitMessage', 'button:has-text("Отправить")', 'input[type="submit"][value="Отправить"]'],
         "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
@@ -486,31 +468,15 @@ class SiteAdapter:
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
-            await p.wait_for_timeout(3000)
+            await p.wait_for_timeout(2500)
             
-            btn = None
-            for sel in self.cfg["chat_btn"]:
-                try:
-                    loc = p.locator(sel).first
-                    await loc.wait_for(state="visible", timeout=5000)
-                    btn = loc
-                    break
-                except Exception: continue
-                
+            btn = await first_visible(p, self.cfg["chat_btn"], timeout=4000)
             if not btn: return False
                 
             await btn.click()
             await p.wait_for_timeout(2000)
             
-            box = None
-            for sel in self.cfg["input"]:
-                try:
-                    loc = p.locator(sel).first
-                    await loc.wait_for(state="visible", timeout=5000)
-                    box = loc
-                    break
-                except Exception: continue
-                
+            box = await first_visible(p, self.cfg["input"], timeout=4000)
             if not box: return False
                 
             await box.click()
@@ -518,26 +484,15 @@ class SiteAdapter:
             await p.keyboard.type(text, delay=20)
             await p.wait_for_timeout(1000)
             
-            send_btn = None
-            for sel in self.cfg["send"]:
-                try:
-                    loc = p.locator(sel).first
-                    await loc.wait_for(state="visible", timeout=3000)
-                    send_btn = loc
-                    break
-                except Exception: continue
-                
-            if send_btn:
-                await send_btn.click()
-            else:
-                await p.keyboard.press("Enter")
+            send_btn = await first_visible(p, self.cfg["send"], timeout=3000)
+            if send_btn: await send_btn.click()
+            else: await p.keyboard.press("Enter")
                 
             await p.wait_for_timeout(3000)
             
             try:
                 input_val = await box.input_value()
-                if not input_val or input_val.strip() == "":
-                    return True
+                if not input_val or input_val.strip() == "": return True
             except Exception: pass
                 
             for s in self.cfg["sent_marker"]:
@@ -583,10 +538,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await update_status("🔄 Пытаюсь авторизоваться...")
                     try:
-                        await asyncio.wait_for(ad.login(), timeout=120)
+                        await asyncio.wait_for(ad.login(), timeout=60)
                         await update_status("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку...")
                     except asyncio.TimeoutError:
-                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за 2 минуты.")
+                        await update_status("❌ ТАЙМАУТ! Бот не смог зайти за минуту.")
                         await asyncio.sleep(60)
                         continue
                     except Exception as e:
@@ -620,10 +575,9 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     await update_status(status_text)
                     
                     try:
-                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=30)
+                        ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=20)
                     except asyncio.TimeoutError:
                         ok = False
-                        await update_status("❌ ТАЙМАУТ при отправке.")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text_msg, h)

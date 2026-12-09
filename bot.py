@@ -32,8 +32,8 @@ FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 DAILY_CAP = int(os.getenv("DAILY_CAP", "50"))
-DEFAULT_MIN_DELAY = 60  
-DEFAULT_MAX_DELAY = 120  
+DEFAULT_MIN_DELAY = 60
+DEFAULT_MAX_DELAY = 120
 
 if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
 if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
@@ -256,16 +256,48 @@ async def make_message(target):
 SITES = {
     "leboard": {
         "base": "https://leboard.ru",
-        "login_url": "https://leboard.ru/auth/login",
-        "login_fields": ['input[type="email"]', 'input[name="email"]'],
-        "pass_fields": ['input[type="password"]', 'input[name="password"]'],
-        "submit": ['button[type="submit"]', 'button:has-text("Войти")', 'input[type="submit"]'],
-        "logged_markers": ["выйти", "мой профиль", "мои объявления"],
+        "login_url": "https://leboard.ru/",
+        "login_fields": [
+            'input[name="email"]',
+            'input.inpTxt[name="email"]',
+            '#landing-login-popup input[name="email"]',
+            'form[data-component="auth-form"] input[name="email"]'
+        ],
+        "pass_fields": [
+            'input[name="password"]',
+            'input[type="password"]',
+            '#landing-login-popup input[name="password"]',
+            'form[data-component="auth-form"] input[name="password"]'
+        ],
+        "submit": [
+            'input[name="go-login"]',
+            'input[type="submit"][value="Войти"]',
+            'input.btn.blue[value="Войти"]',
+            '#landing-login-popup input[type="submit"]'
+        ],
+        "logged_markers": ["выйти", "мой профиль", "мои объявления", "выход"],
         "page_param": "?page=",
-        "chat_btn": ['button.post-mobile__send-msg', 'button:has-text("Написать сообщение")', 'button:has-text("Отправить сообщение")'],
-        "input": ['#inputMessage', 'textarea.send-message-popup__field', 'textarea'],
-        "send": ['#submitMessage', 'button:has-text("Отправить")'],
-        "sent_marker": ['text=Сообщение отправлено', '.send-message-popup__success'],
+        "chat_btn": [
+            'button.post-mobile__send-msg',
+            'button:has-text("Написать сообщение")',
+            'button:has-text("Отправить сообщение")',
+            'a:has-text("Написать сообщение")'
+        ],
+        "input": [
+            '#inputMessage',
+            'textarea.send-message-popup__field',
+            'textarea',
+            'input[type="text"][name="message"]'
+        ],
+        "send": [
+            '#submitMessage',
+            'button:has-text("Отправить")',
+            'input[type="submit"][value="Отправить"]'
+        ],
+        "sent_marker": [
+            'text=Сообщение отправлено',
+            '.send-message-popup__success'
+        ],
         "inbox_url": "https://leboard.ru/ru/messages",
         "card_js": r"""
         () => {
@@ -275,25 +307,24 @@ SITES = {
             const href = a.href.split('#')[0].split('?')[0];
             let path;
             try { path = new URL(href).pathname; } catch (e) { continue; }
-            const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/);
+            const m = path.match(/_(\d+)$/);
             if (!m) continue;
             const listing_id = m[1];
             if (out.find(r => r.listing_id === listing_id)) continue;
+            const card = a.closest('article.card-post') || a.closest('article');
             let uid = null, uname = "", uavatar = "";
-            let box = a.closest('article') || a.closest('div');
-            for (let i = 0; i < 8 && box && !uid; i++) {
-              const u = box.querySelector('a[href*="/user/"]');
+            if (card) {
+              const u = card.querySelector('a[href*="/user/"]');
               if (u) {
                 const mm = (u.getAttribute('href') || '').match(/\/user\/(\d+)/);
                 if (mm) uid = mm[1];
-                const nameEl = u.querySelector('.card-post__user-name, span');
+                const nameEl = u.querySelector('.card-post__user-name');
                 if (nameEl) uname = nameEl.textContent.trim();
-                const img = box.querySelector('img.card-post__avatar img, img[class*="avatar"]');
+                const img = u.querySelector('img');
                 if (img) uavatar = img.src;
               }
-              box = box.parentElement;
             }
-            let title = (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ');
+            let title = (a.getAttribute('title') || '').trim() || (card?.querySelector('.card-post__title')?.textContent || '').trim();
             out.push({ listing_id, target_user_id: uid || ('lst'+listing_id), title: title.slice(0,70), url: href, user_name: uname, user_avatar: uavatar });
           }
           return out;
@@ -302,27 +333,27 @@ SITES = {
     },
     "gde": {
         "base": "https://gde.ru",
-        "login_url": "https://gde.ru/login", 
+        "login_url": "https://gde.ru/login",
         "login_fields": [
-            'input[name="email"]', 
-            'input[name="login"]', 
+            'input[name="email"]',
+            'input[name="login"]',
             'input[type="email"]',
             'input[placeholder*="mail"]'
         ],
         "pass_fields": [
-            'input[name="password"]', 
+            'input[name="password"]',
             'input[type="password"]',
             'input[placeholder*="ароль"]'
         ],
         "submit": [
-            'button[type="submit"]', 
-            'input[type="submit"]', 
+            'button[type="submit"]',
+            'input[type="submit"]',
             'button:has-text("Войти")'
         ],
         "logged_markers": ["выйти", "мой профиль", "мои объявления", "личный кабинет"],
-        "page_param": "?page=", 
+        "page_param": "?page=",
         "chat_btn": [
-            'button:has-text("Написать сообщение")', 
+            'button:has-text("Написать сообщение")',
             'a:has-text("Написать")',
             '.v3-goods__actions button',
             '.v3-goods__actions a'
@@ -339,16 +370,13 @@ SITES = {
             const a = card.querySelector('a[href*="/"]');
             if (!a) continue;
             const href = a.href.split('#')[0].split('?')[0];
-            
             let listing_id = href.match(/\/[a-zA-Z0-9_]+$/)?.[0] || href.split('/').pop();
             if (!listing_id) continue;
-            
             let uname = "", uavatar = "";
             const nameEl = card.querySelector('.v3-seller__name, .user-name');
             if (nameEl) uname = nameEl.textContent.trim();
             const img = card.querySelector('img');
             if (img) uavatar = img.src;
-            
             let title = (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ');
             out.push({ listing_id, target_user_id: uname || ('lst'+listing_id), title: title.slice(0,70), url: href, user_name: uname, user_avatar: uavatar });
           }
@@ -391,18 +419,14 @@ class SiteAdapter:
         self.browser = await self._pw.chromium.launch(
             headless=HEADLESS,
             args=["--disable-blink-features=AutomationControlled", "--no-sandbox", "--disable-dev-shm-usage"])
-        
         kwargs = dict(
             user_agent=random.choice(UAS),
             viewport={"width": 1280, "height": 720},
             locale="ru-RU",
             timezone_id="Europe/Moscow")
-        
         pc = proxy_cfg(self.acc["proxy"])
         if pc: kwargs["proxy"] = pc
-            
         if self.acc["state"]: kwargs["storage_state"] = json.loads(self.acc["state"])
-            
         self.ctx = await self.browser.new_context(**kwargs)
         await self.ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
         self.page = await self.ctx.new_page()
@@ -427,40 +451,57 @@ class SiteAdapter:
     async def login(self):
         await self.page.goto(self.cfg["login_url"], wait_until="domcontentloaded", timeout=60000)
         await asyncio.sleep(random.uniform(2, 4))
-        
-        login_btn = await first_visible(self.page, ['button:has-text("Войти")', 'a:has-text("Войти")'], 3000)
-        if login_btn:
-            await login_btn.click()
-            await asyncio.sleep(1.5)
+
+        # Leboard: открываем попап входа (span с data-event="click:login")
+        if self.acc["site"] == "leboard":
+            for sel in [
+                'a.main-head__enter-btn',
+                'span:has-text("Войти")',
+                'a[data-event="click:login"]',
+                'span[data-event="click:login"]',
+            ]:
+                try:
+                    btn = self.page.locator(sel).first
+                    if await btn.is_visible():
+                        await btn.click()
+                        await asyncio.sleep(1.5)
+                        break
+                except Exception:
+                    continue
+            # ждём, пока попап станет видимым
+            try:
+                await self.page.locator('#landing-login-popup').wait_for(state="visible", timeout=5000)
+            except Exception:
+                pass
+        else:
+            login_btn = await first_visible(self.page, ['button:has-text("Войти")', 'a:has-text("Войти")'], 3000)
+            if login_btn:
+                await login_btn.click()
+                await asyncio.sleep(1.5)
 
         login = await first_visible(self.page, self.cfg["login_fields"], 15000)
         if not login: raise RuntimeError("login: не нашёл поле почты")
-            
         await login.click()
         await self.page.keyboard.type(self.acc["login"], delay=30)
         await asyncio.sleep(0.5)
-        
+
         pwd = await first_visible(self.page, self.cfg["pass_fields"], 8000)
         if not pwd: raise RuntimeError("login: не нашёл поле пароля")
-            
         await pwd.click()
         await self.page.keyboard.type(acc_password(self.acc), delay=30)
         btn = await first_visible(self.page, self.cfg["submit"], 5000)
-        
         if btn: await btn.click()
         else: await self.page.keyboard.press("Enter")
-        
+
         await asyncio.sleep(random.uniform(3, 6))
         if not await self.is_logged():
             await set_account(self.acc["id"], status="bad_pass")
             raise RuntimeError("bad_pass: не удалось войти")
-            
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
     async def collect(self, url_or_path, limit=1000, pages=10):
         if not await self.is_logged():
             await self.login()
-
         base_url = url_or_path if url_or_path.startswith("http") else self.cfg["base"] + url_or_path
         rows, seen = [], set()
         for page_num in range(1, max(pages, 1) + 1):
@@ -484,19 +525,16 @@ class SiteAdapter:
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(2.0) 
-            
+            await asyncio.sleep(2.0)
             btn = await first_visible(p, self.cfg["chat_btn"], 8000)
             if not btn: return False
             await btn.click()
-            await asyncio.sleep(1.5) 
-            
+            await asyncio.sleep(1.5)
             box = await first_visible(p, self.cfg["input"], 5000)
             if not box: return False
             await box.click()
-            await p.keyboard.type(text, delay=10) 
+            await p.keyboard.type(text, delay=10)
             await asyncio.sleep(0.5)
-            
             send_btn = await first_visible(p, self.cfg["send"], 3000)
             if send_btn:
                 if await send_btn.is_disabled():
@@ -505,12 +543,11 @@ class SiteAdapter:
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-                
             await asyncio.sleep(2.0)
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
             return False
-        except Exception as e:
+        except Exception:
             return False
         finally:
             await p.close()
@@ -558,25 +595,21 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         continue
                 else:
                     await log("✅ Сессия активна.")
-                
+
                 acc = await get_account(acc_id)
 
                 while not stop.is_set():
                     if await today_count(acc_id) >= acc["daily_cap"]: break
-                    
                     t = await claim_next_target(acc["site"])
-                    if t is None: 
+                    if t is None:
                         await log("⚠️ Цели закончились. Добавь новые.")
                         await asyncio.sleep(60)
                         break
-
                     text, h = await make_message(t)
-                    
                     try:
                         ok = await ad.send(t, text)
-                    except Exception as e:
+                    except Exception:
                         ok = False
-                    
                     if ok:
                         await save_sent(t["id"], acc_id, text, h)
                         n = await incr_today(acc_id)
@@ -587,11 +620,9 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     else:
                         await mark_target(t["id"], "failed")
                         await log(f"⚠️ Не смог отправить (кнопка не найдена).")
-
                     min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
                     max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
                     await asyncio.sleep(random.uniform(min_d, max_d))
-                    
         except Exception as e:
             await log(f"💥 ОШИБКА: {str(e)[:100]}")
             await asyncio.sleep(60)
@@ -636,11 +667,9 @@ async def handle_reply(m: Message):
         cur = await c.execute("SELECT * FROM chat_messages WHERE tg_message_id=?", (tg_msg_id,))
         chat_msg = await cur.fetchone()
     if not chat_msg: return await m.answer("Это сообщение не связано с чатом.")
-    
     acc = await get_account(chat_msg["account_id"])
     if not acc: return await m.answer("Аккаунт не найден.")
     await m.answer("Отправляю ответ...")
-    
     try:
         async with SiteAdapter(acc) as ad:
             if not await ad.is_logged(): await ad.login()
@@ -787,7 +816,6 @@ async def acc_proxy(m: Message, state: FSMContext):
 async def acc_list(c: CallbackQuery):
     rows = await accounts_of(c.from_user.id)
     if not rows: return await c.message.edit_text("Аккаунтов нет.", reply_markup=menu())
-    
     kb = InlineKeyboardBuilder()
     for a in rows:
         kb.button(text=f"#{a['id']} {a['site']} ({a['status']})", callback_data=f"acc_info:{a['id']}")
@@ -800,13 +828,11 @@ async def acc_info(c: CallbackQuery):
     acc_id = int(c.data.split(":")[1])
     acc = await get_account(acc_id)
     if not acc: return await c.answer("Аккаунт не найден.")
-    
     kb = InlineKeyboardBuilder()
     kb.button(text="🔍 Проверить", callback_data=f"acc_check:{acc_id}")
     kb.button(text="🗑 Удалить", callback_data=f"acc_del:{acc_id}")
     kb.button(text="🔙 Назад", callback_data="acc:list")
     kb.adjust(2)
-    
     await c.message.edit_text(
         f"Аккаунт <b>#{acc['id']}</b>\nПлощадка: {SITE_TITLES.get(acc['site'])}\nЛогин: <code>{acc['login']}</code>\nСтатус: <b>{acc['status']}</b>\nПрокси: {acc['proxy'] or 'Нет'}",
         reply_markup=kb.as_markup())
@@ -816,7 +842,6 @@ async def acc_check(c: CallbackQuery):
     acc_id = int(c.data.split(":")[1])
     acc = await get_account(acc_id)
     if not acc: return await c.answer("Аккаунт не найден.")
-    
     await c.message.edit_text("🔄 Проверяю авторизацию...")
     try:
         async with SiteAdapter(acc) as ad:

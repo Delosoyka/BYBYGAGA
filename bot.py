@@ -25,7 +25,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-# ---------------- НАСТРОЙКИ ----------------
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
 OWNER_TG = os.getenv("OWNER_TG", "").strip()
@@ -33,18 +32,14 @@ FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
 DAILY_CAP = int(os.getenv("DAILY_CAP", "50"))
-
 DEFAULT_MIN_DELAY = 40  
 DEFAULT_MAX_DELAY = 90  
 
-if not BOT_TOKEN:
-    raise SystemExit("BOT_TOKEN не задан")
-if not FERNET_KEY or len(FERNET_KEY) < 40:
-    raise SystemExit("FERNET_KEY не задан")
+if not BOT_TOKEN: raise SystemExit("BOT_TOKEN не задан")
+if not FERNET_KEY: raise SystemExit("FERNET_KEY не задан")
 
 fernet = Fernet(FERNET_KEY.encode())
 
-# ---------------- БАЗА ----------------
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -107,18 +102,6 @@ CREATE TABLE IF NOT EXISTS chat_messages(
 async def db_init():
     async with aiosqlite.connect(DB_PATH) as c:
         await c.executescript(SCHEMA)
-        
-        # --- АВТОМИГРАЦИЯ (чтобы не удалять старую базу) ---
-        cur = await c.execute("PRAGMA table_info(targets)")
-        columns = [col[1] for col in await cur.fetchall()]
-        
-        if "user_name" not in columns:
-            await c.execute("ALTER TABLE targets ADD COLUMN user_name TEXT")
-        if "user_avatar" not in columns:
-            await c.execute("ALTER TABLE targets ADD COLUMN user_avatar TEXT")
-        if "gender" not in columns:
-            await c.execute("ALTER TABLE targets ADD COLUMN gender TEXT")
-        
         await c.execute("UPDATE targets SET status='new' WHERE status='inflight'")
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('min_delay', ?)", (str(DEFAULT_MIN_DELAY),))
         await c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('max_delay', ?)", (str(DEFAULT_MAX_DELAY),))
@@ -139,8 +122,7 @@ async def set_setting(key, value):
 async def add_account(owner_id, site, login, password, proxy=None):
     async with aiosqlite.connect(DB_PATH) as c:
         cur = await c.execute(
-            "INSERT OR REPLACE INTO accounts(owner_id,site,login,pass_enc,proxy,daily_cap,created_at)"
-            " VALUES(?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO accounts(owner_id,site,login,pass_enc,proxy,daily_cap,created_at) VALUES(?,?,?,?,?,?,?)",
             (owner_id, site, login, fernet.encrypt(password.encode()).decode(), proxy, DAILY_CAP, int(time.time())))
         await c.commit()
         return cur.lastrowid
@@ -172,8 +154,7 @@ async def add_targets(site, rows):
         for r in rows:
             gender = determine_gender(r.get("user_name", ""))
             cur = await c.execute(
-                "INSERT OR IGNORE INTO targets(site,target_user_id,listing_id,title,url,user_name,user_avatar,gender,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO targets(site,target_user_id,listing_id,title,url,user_name,user_avatar,gender,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                 (site, str(r["target_user_id"]), r.get("listing_id"), r.get("title"), r.get("url"), r.get("user_name"), r.get("user_avatar"), gender, int(time.time())))
             added += cur.rowcount
         await c.commit()
@@ -189,12 +170,10 @@ async def claim_next_target(site):
             query += " AND gender=?"
             params.append(gender_filter)
         query += " ORDER BY id LIMIT 1"
-        
         cur = await c.execute(query, tuple(params))
         row = await cur.fetchone()
         if not row: return None
-        cur = await c.execute(
-            "UPDATE targets SET status='inflight', attempts=attempts+1 WHERE id=? AND status='new'", (row["id"],))
+        cur = await c.execute("UPDATE targets SET status='inflight', attempts=attempts+1 WHERE id=? AND status='new'", (row["id"],))
         await c.commit()
         if cur.rowcount != 1: return None
         cur = await c.execute("SELECT * FROM targets WHERE id=?", (row["id"],))
@@ -226,34 +205,25 @@ async def text_used(text_hash):
 async def incr_today(acc_id):
     day = time.strftime("%Y-%m-%d")
     async with aiosqlite.connect(DB_PATH) as c:
-        await c.execute("INSERT INTO counters(account_id,day,n) VALUES(?,?,1)"
-                        " ON CONFLICT(account_id,day) DO UPDATE SET n=n+1", (acc_id, day))
+        await c.execute("INSERT INTO counters(account_id,day,n) VALUES(?,?,1) ON CONFLICT(account_id,day) DO UPDATE SET n=n+1", (acc_id, day))
         await c.commit()
         cur = await c.execute("SELECT n FROM counters WHERE account_id=? AND day=?", (acc_id, day))
         return (await cur.fetchone())[0]
 
 async def today_count(acc_id):
     async with aiosqlite.connect(DB_PATH) as c:
-        cur = await c.execute("SELECT n FROM counters WHERE account_id=? AND day=?",
-                              (acc_id, time.strftime("%Y-%m-%d")))
+        cur = await c.execute("SELECT n FROM counters WHERE account_id=? AND day=?", (acc_id, time.strftime("%Y-%m-%d")))
         r = await cur.fetchone()
         return r[0] if r else 0
 
 async def get_stats():
     async with aiosqlite.connect(DB_PATH) as c:
         out = {}
-        for name, sql in (
-            ("accounts", "SELECT COUNT(*) FROM accounts"),
-            ("targets_new", "SELECT COUNT(*) FROM targets WHERE status='new'"),
-            ("targets_sent", "SELECT COUNT(*) FROM targets WHERE status='sent'"),
-            ("targets_failed", "SELECT COUNT(*) FROM targets WHERE status='failed'"),
-            ("sent_total", "SELECT COUNT(*) FROM sent"),
-        ):
+        for name, sql in (("accounts", "SELECT COUNT(*) FROM accounts"),("targets_new", "SELECT COUNT(*) FROM targets WHERE status='new'"),("targets_sent", "SELECT COUNT(*) FROM targets WHERE status='sent'"),("targets_failed", "SELECT COUNT(*) FROM targets WHERE status='failed'"),("sent_total", "SELECT COUNT(*) FROM sent")):
             cur = await c.execute(sql)
             out[name] = (await cur.fetchone())[0]
         return out
 
-# ---------------- ОПРЕДЕЛЕНИЕ ПОЛА ----------------
 FEMALE_NAMES = ["анна", "мария", "елена", "ольга", "наталья", "ирина", "татьяна", "светлана", "юлия", "екатерина", "дарья", "анастасия", "виктория", "евгения", "валентина", "галина", "людмила", "марина", "вера", "любовь"]
 MALE_NAMES = ["александр", "дмитрий", "максим", "сергей", "андрей", "алексей", "артем", "илья", "кирилл", "михаил", "никита", "матвей", "роман", "егор", "иван", "павел", "евгений", "владимир", "николай"]
 
@@ -264,7 +234,6 @@ def determine_gender(name):
     if any(m in name_lower for m in MALE_NAMES): return "male"
     return "unknown"
 
-# ---------------- ТЕКСТЫ ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
 
@@ -286,11 +255,7 @@ TEMPLATES = [
     "Здравствуйте! Интересует «%TITLE%». Оно ещё есть в наличии?",
     "Добрый день! Пишу по объявлению «%TITLE%» — актуально ещё?",
 ]
-CTA = [
-    "Если да, напишите мне в телеграм: %TG%",
-    "Мне удобнее в тг: %TG% — напишите туда.",
-    "Связь через телеграм: %TG%",
-]
+CTA = ["Если да, напишите мне в телеграм: %TG%", "Мне удобнее в тг: %TG% — напишите туда.", "Связь через телеграм: %TG%"]
 TAILS = ["Спасибо!", "Буду ждать.", "Заранее спасибо.", "Ответьте, пожалуйста."]
 
 def text_hash(text):
@@ -312,7 +277,6 @@ async def make_message(target):
     text = render_message(title)
     return text, text_hash(text)
 
-# ---------------- ПЛОЩАДКА ----------------
 SITES = {
     "leboard": {
         "base": "https://leboard.ru",
@@ -392,9 +356,7 @@ def proxy_cfg(p):
     if "://" not in p: p = "http://" + p
     u = urlparse(p)
     cfg = {"server": f"{u.scheme}://{u.hostname}:{u.port}"}
-    if u.username:
-        cfg["username"] = u.username
-        cfg["password"] = u.password or ""
+    if u.username: cfg["username"] = u.username; cfg["password"] = u.password or ""
     return cfg
 
 class SiteAdapter:
@@ -418,11 +380,9 @@ class SiteAdapter:
             locale="ru-RU",
             timezone_id="Europe/Moscow")
         
-        if self.acc["state"]:
-            kwargs["storage_state"] = json.loads(self.acc["state"])
+        if self.acc["state"]: kwargs["storage_state"] = json.loads(self.acc["state"])
             
         self.ctx = await self.browser.new_context(**kwargs)
-        await self.ctx.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] and "avatar" not in route.request.url else route.continue_())
         await self.ctx.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});")
         self.page = await self.ctx.new_page()
         return self
@@ -480,7 +440,6 @@ class SiteAdapter:
 
     async def send(self, target, text):
         p = await self.ctx.new_page()
-        await p.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] and "avatar" not in route.request.url else route.continue_())
         try:
             await p.goto(target["url"], wait_until="domcontentloaded")
             await asyncio.sleep(1.5)
@@ -515,23 +474,22 @@ class SiteAdapter:
         try:
             await p.goto(self.cfg["inbox_url"], wait_until="domcontentloaded")
             await asyncio.sleep(2)
-            items = await p.evaluate(INBOX_JS)
-            return items
+            return await p.evaluate(INBOX_JS)
         except Exception:
             return []
         finally:
             await p.close()
 
-# ---------------- ВОРКЕР РАССЫЛКИ ----------------
 async def account_loop(acc_id, stop, notify_chat_id):
     async def log(text, target=None):
         msg_text = f"🤖 Акк #{acc_id}: {text}"
-        if target and target["user_avatar"]:
-            try:
+        try:
+            if target and target["user_avatar"]:
                 await bot.send_photo(chat_id=notify_chat_id, photo=target["user_avatar"], caption=msg_text, parse_mode="HTML")
-                return
-            except Exception: pass
-        await bot.send_message(notify_chat_id, msg_text)
+            else:
+                await bot.send_message(notify_chat_id, msg_text)
+        except Exception as e:
+            print(f"Telegram send error: {e}")
 
     while not stop.is_set():
         acc = await get_account(acc_id)
@@ -541,140 +499,121 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 await asyncio.sleep(300)
                 continue
 
+            await log("Запускаю браузер...")
             async with SiteAdapter(acc) as ad:
-                if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
+                if acc["status"] == "new" or not acc["state"]:
+                    await log("Авторизуюсь...")
+                    await ad.login()
+                elif not await ad.is_logged():
+                    await log("Сессия слетела, авторизуюсь заново...")
                     await ad.login()
                 
+                acc = await get_account(acc_id)
+
                 while not stop.is_set():
                     if await today_count(acc_id) >= acc["daily_cap"]: break
                     
                     t = await claim_next_target(acc["site"])
                     if t is None: 
-                        await asyncio.sleep(30)
+                        await log("Нет новых целей в базе! Добавь цели.")
+                        await asyncio.sleep(60)
                         break
 
+                    await log(f"Взял цель: {(t['title'] or '')[:30]}...")
                     text, h = await make_message(t)
                     
                     try:
                         ok = await ad.send(t, text)
-                    except Exception:
+                    except Exception as e:
                         ok = False
+                        await log(f"❌ Ошибка при отправке: {str(e)[:100]}")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text, h)
                         n = await incr_today(acc_id)
-                        await log(f"✅ Написал: <b>{t['user_name']}</b>", target=t)
+                        await log(f"✅ УСПЕХ! Написал: <b>{t['user_name']}</b>", target=t)
                     else:
                         await mark_target(t["id"], "failed")
+                        await log(f"⚠️ Не смог отправить (кнопка не найдена).")
 
                     min_d = int(await get_setting("min_delay", DEFAULT_MIN_DELAY))
                     max_d = int(await get_setting("max_delay", DEFAULT_MAX_DELAY))
-                    await asyncio.sleep(random.uniform(min_d, max_d))
+                    delay = random.uniform(min_d, max_d)
+                    await log(f"Пауза {int(delay)} сек...")
+                    await asyncio.sleep(delay)
                     
         except Exception as e:
-            await log(f"💥 ОШИБКА: {str(e)[:100]}")
+            await log(f"💥 КРИТИЧЕСКАЯ ОШИБКА: {str(e)[:100]}")
             await asyncio.sleep(30)
 
-# ---------------- ВОРКЕР ВХОДЯЩИХ ----------------
 async def inbox_loop(acc_id, stop, notify_chat_id):
     acc = await get_account(acc_id)
     if not acc: return
-    
     seen_hashes = set()
-
     while not stop.is_set():
         try:
             async with SiteAdapter(acc) as ad:
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await ad.login()
-                
                 msgs = await ad.get_new_messages()
                 for m in msgs:
                     msg_text = m.get("text", "").strip()
                     if not msg_text or len(msg_text) < 2: continue
-                    
                     h = hashlib.md5((msg_text + m.get("link", "")).encode()).hexdigest()
                     if h in seen_hashes: continue
                     seen_hashes.add(h)
-                    
                     sent_msg = await bot.send_message(
                         chat_id=notify_chat_id,
-                        text=f"💬 <b>Новое сообщение</b> (Акк #{acc_id}):\n\n{msg_text}\n\n<i>Ответьте на это сообщение, чтобы написать пользователю.</i>"
-                    )
-                    
+                        text=f"💬 <b>Новое сообщение</b> (Акк #{acc_id}):\n\n{msg_text}\n\n<i>Ответьте на это сообщение, чтобы написать пользователю.</i>")
                     async with aiosqlite.connect(DB_PATH) as c:
                         await c.execute("INSERT INTO chat_messages(account_id, user_id, tg_message_id, text, ts) VALUES(?,?,?,?,?)",
                                         (acc_id, m.get("link", "unknown"), sent_msg.message_id, msg_text, int(time.time())))
                         await c.commit()
-
-        except Exception as e:
-            print(f"Inbox error: {e}")
-        
+        except Exception: pass
         await asyncio.sleep(120)
 
-# ---------------- ТЕЛЕГРАМ ----------------
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 router = Router()
-TASKS = {}
-STOPS = {}
+TASKS, STOPS = {}, {}
 SITE_TITLES = {"leboard": "Leboard.ru"}
 
-# ВАЖНО: Обработчик ответов находится ПОСЛЕ создания router
 @router.message(F.reply_to_message)
 async def handle_reply(m: Message):
     tg_msg_id = m.reply_to_message.message_id
     reply_text = m.text.strip()
-    
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         cur = await c.execute("SELECT * FROM chat_messages WHERE tg_message_id=?", (tg_msg_id,))
         chat_msg = await cur.fetchone()
-        
-    if not chat_msg:
-        return await m.answer("Это сообщение не связано с чатом на площадке.")
+    if not chat_msg: return await m.answer("Это сообщение не связано с чатом.")
     
-    acc_id = chat_msg["account_id"]
-    acc = await get_account(acc_id)
-    if not acc:
-        return await m.answer("Аккаунт не найден.")
-        
-    await m.answer("Отправляю ответ на площадку...")
+    acc = await get_account(chat_msg["account_id"])
+    if not acc: return await m.answer("Аккаунт не найден.")
+    await m.answer("Отправляю ответ...")
     
     try:
         async with SiteAdapter(acc) as ad:
-            if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
-                await ad.login()
-            
+            if not await ad.is_logged(): await ad.login()
             chat_url = chat_msg["user_id"]
-            if not chat_url.startswith("http"):
-                chat_url = f"https://leboard.ru/ru/chat/{chat_url}"
-                
+            if not chat_url.startswith("http"): chat_url = f"https://leboard.ru/ru/chat/{chat_url}"
             p = await ad.ctx.new_page()
             await p.goto(chat_url, wait_until="domcontentloaded")
             await asyncio.sleep(2)
-            
             box = await first_visible(p, ad.cfg["input"], 5000)
-            if not box:
-                await p.close()
-                return await m.answer("Не удалось найти поле ввода в чате.")
-                
-            await box.click()
-            await p.keyboard.type(reply_text, delay=20)
-            await asyncio.sleep(1)
-            
-            send_btn = await first_visible(p, ad.cfg["send"], 3000)
-            if send_btn:
-                await send_btn.click()
+            if box:
+                await box.click()
+                await p.keyboard.type(reply_text, delay=20)
+                await asyncio.sleep(1)
+                send_btn = await first_visible(p, ad.cfg["send"], 3000)
+                if send_btn: await send_btn.click()
+                else: await p.keyboard.press("Enter")
+                await asyncio.sleep(2)
+                await m.answer("✅ Ответ отправлен!")
             else:
-                await p.keyboard.press("Enter")
-                
-            await asyncio.sleep(2)
+                await m.answer("❌ Не нашел поле ввода в чате.")
             await p.close()
-            
-        await m.answer("✅ Ответ успешно отправлен!")
-        
     except Exception as e:
-        await m.answer(f"❌ Ошибка отправки: {str(e)[:100]}")
+        await m.answer(f"❌ Ошибка: {str(e)[:100]}")
 
 def menu():
     kb = InlineKeyboardBuilder()
@@ -698,24 +637,14 @@ def settings_menu():
     kb.adjust(2)
     return kb.as_markup()
 
-class SettingsStates(StatesGroup):
-    min_delay = State()
-    max_delay = State()
-
-class AddAcc(StatesGroup):
-    site = State()
-    login = State()
-    password = State()
-    proxy = State()
-
-class AddTgt(StatesGroup):
-    site = State()
-    data = State()
+class SettingsStates(StatesGroup): min_delay = State(); max_delay = State()
+class AddAcc(StatesGroup): site = State(); login = State(); password = State(); proxy = State()
+class AddTgt(StatesGroup): site = State(); data = State()
 
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Бот-рассыльщик готов к работе!", reply_markup=menu())
+    await m.answer("Бот готов к работе. Запустите его и смотрите отчеты.", reply_markup=menu())
 
 @router.callback_query(F.data == "back_to_menu")
 async def back_to_menu(c: CallbackQuery, state: FSMContext):
@@ -728,12 +657,8 @@ async def settings_menu_handler(c: CallbackQuery):
     max_d = await get_setting("max_delay", DEFAULT_MAX_DELAY)
     gender = await get_setting("gender_filter", "any")
     gender_text = {"any": "Все", "female": "Только Женщины", "male": "Только Мужчины"}[gender]
-    
     await c.message.edit_text(
-        f"⚙️ Настройки:\n\n"
-        f"Мин. пауза: <b>{min_d} сек</b>\n"
-        f"Макс. пауза: <b>{max_d} сек</b>\n"
-        f"Пол получателя: <b>{gender_text}</b>",
+        f"⚙️ Настройки:\n\nМин. пауза: <b>{min_d} сек</b>\nМакс. пауза: <b>{max_d} сек</b>\nПол: <b>{gender_text}</b>",
         reply_markup=settings_menu())
 
 @router.callback_query(F.data == "set_gender")
@@ -744,18 +669,17 @@ async def set_gender_handler(c: CallbackQuery):
     kb.button(text="Только М", callback_data="gender:male")
     kb.button(text="Назад", callback_data="settings")
     kb.adjust(1)
-    await c.message.edit_text("Кому писать? (Определяется по имени):", reply_markup=kb.as_markup())
+    await c.message.edit_text("Кому писать?", reply_markup=kb.as_markup())
 
 @router.callback_query(F.data.startswith("gender:"))
 async def save_gender(c: CallbackQuery):
-    val = c.data.split(":")[1]
-    await set_setting("gender_filter", val)
-    await c.message.edit_text("Фильтр по полу сохранен.", reply_markup=settings_menu())
+    await set_setting("gender_filter", c.data.split(":")[1])
+    await c.message.edit_text("Сохранено.", reply_markup=settings_menu())
 
 @router.callback_query(F.data == "set_min")
 async def set_min_handler(c: CallbackQuery, state: FSMContext):
     await state.set_state(SettingsStates.min_delay)
-    await c.message.edit_text("Введите минимальную паузу (в секундах):")
+    await c.message.edit_text("Введите минимальную паузу (сек):")
 
 @router.message(SettingsStates.min_delay)
 async def process_min(m: Message, state: FSMContext):
@@ -767,7 +691,7 @@ async def process_min(m: Message, state: FSMContext):
 @router.callback_query(F.data == "set_max")
 async def set_max_handler(c: CallbackQuery, state: FSMContext):
     await state.set_state(SettingsStates.max_delay)
-    await c.message.edit_text("Введите максимальную паузу (в секундах):")
+    await c.message.edit_text("Введите максимальную паузу (сек):")
 
 @router.message(SettingsStates.max_delay)
 async def process_max(m: Message, state: FSMContext):
@@ -779,8 +703,7 @@ async def process_max(m: Message, state: FSMContext):
 @router.callback_query(F.data == "acc:add")
 async def acc_add(c: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardBuilder()
-    for s in SITES:
-        kb.button(text=SITE_TITLES.get(s, s), callback_data=f"site:{s}")
+    for s in SITES: kb.button(text=SITE_TITLES.get(s, s), callback_data=f"site:{s}")
     kb.adjust(1)
     await state.set_state(AddAcc.site)
     await c.message.edit_text("Площадка:", reply_markup=kb.as_markup())
@@ -814,16 +737,14 @@ async def acc_proxy(m: Message, state: FSMContext):
 @router.callback_query(F.data == "acc:list")
 async def acc_list(c: CallbackQuery):
     rows = await accounts_of(c.from_user.id)
-    if not rows:
-        return await c.message.edit_text("Аккаунтов нет.", reply_markup=menu())
+    if not rows: return await c.message.edit_text("Аккаунтов нет.", reply_markup=menu())
     out = [f"#{a['id']} · {a['login']} · {a['status']}" for a in rows]
     await c.message.edit_text("\n".join(out), reply_markup=menu())
 
 @router.callback_query(F.data == "tgt:add")
 async def tgt_add(c: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardBuilder()
-    for s in SITES:
-        kb.button(text=SITE_TITLES.get(s, s), callback_data=f"tgt:{s}")
+    for s in SITES: kb.button(text=SITE_TITLES.get(s, s), callback_data=f"tgt:{s}")
     kb.adjust(1)
     await state.set_state(AddTgt.site)
     await c.message.edit_text("Площадка:", reply_markup=kb.as_markup())
@@ -832,70 +753,55 @@ async def tgt_add(c: CallbackQuery, state: FSMContext):
 async def tgt_site(c: CallbackQuery, state: FSMContext):
     await state.update_data(site=c.data.split(":")[1])
     await state.set_state(AddTgt.data)
-    await c.message.edit_text("Пришли ссылку на категорию или город (например, https://leboard.ru/ru/moskva):")
+    await c.message.edit_text("Пришли ссылку на категорию (например, https://leboard.ru/ru/moskva):")
 
 @router.message(AddTgt.data)
 async def tgt_data(m: Message, state: FSMContext):
     d = await state.get_data()
     await state.clear()
-    accs = await accounts_of(m.from_user.id)
-    acc = next((a for a in accs if a["site"] == d.get("site")), None)
-    if not acc:
-        return await m.answer("Сначала добавь аккаунт.", reply_markup=menu())
-    await m.answer("Собираю объявления (может занять пару минут)...")
+    acc = next((a for a in await accounts_of(m.from_user.id) if a["site"] == d.get("site")), None)
+    if not acc: return await m.answer("Сначала добавь аккаунт.", reply_markup=menu())
+    await m.answer("Собираю...")
     total = 0
     try:
         async with SiteAdapter(acc) as ad:
-            if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
-                await ad.login()
+            if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
-                line = line.strip()
-                if not line: continue
-                total += await add_targets(d["site"], await ad.collect(line))
+                if line.strip(): total += await add_targets(d["site"], await ad.collect(line.strip()))
     except Exception as e:
-        return await m.answer(f"Ошибка сбора: {str(e)[:200]}", reply_markup=menu())
+        return await m.answer(f"Ошибка: {str(e)[:100]}", reply_markup=menu())
     await m.answer(f"Добавлено новых целей: {total}", reply_markup=menu())
 
 @router.callback_query(F.data == "run")
 async def run(c: CallbackQuery):
     started = 0
     for a in await accounts_of(c.from_user.id):
-        if f"send_{a['id']}" in TASKS and not TASKS[f"send_{a['id']}"].done():
-            continue
+        if f"send_{a['id']}" in TASKS and not TASKS[f"send_{a['id']}"].done(): continue
         stop = asyncio.Event()
         STOPS[a["id"]] = stop
         TASKS[f"send_{a['id']}"] = asyncio.create_task(account_loop(a["id"], stop, c.from_user.id))
         TASKS[f"inbox_{a['id']}"] = asyncio.create_task(inbox_loop(a["id"], stop, c.from_user.id))
         started += 1
-    await c.message.edit_text(f"Запущено аккаунтов: {started} (Рассылка + Чтение ответов)", reply_markup=menu())
+    await c.message.edit_text(f"Запущено: {started} акк.", reply_markup=menu())
 
 @router.callback_query(F.data == "stop")
 async def stop(c: CallbackQuery):
     cnt = 0
-    for ev in STOPS.values():
-        ev.set()
-        cnt += 1
-    TASKS.clear()
-    STOPS.clear()
+    for ev in STOPS.values(): ev.set(); cnt += 1
+    TASKS.clear(); STOPS.clear()
     await c.message.edit_text(f"Остановлено: {cnt}", reply_markup=menu())
 
 @router.callback_query(F.data == "stats")
 async def stats(c: CallbackQuery):
     s = await get_stats()
     try:
-        await c.message.edit_text(
-            f"Аккаунтов: {s['accounts']}\n"
-            f"Новых целей: {s['targets_new']}\n"
-            f"Отправлено: {s['targets_sent']}\n"
-            f"Ошибок: {s['targets_failed']}\n"
-            f"Всего сообщений: {s['sent_total']}",
-            reply_markup=menu())
+        await c.message.edit_text(f"Аккаунтов: {s['accounts']}\nЦелей: {s['targets_new']}\nОтправлено: {s['targets_sent']}\nОшибок: {s['targets_failed']}\nВсего: {s['sent_total']}", reply_markup=menu())
     except Exception: pass
 
 @router.callback_query(F.data == "retry")
 async def retry(c: CallbackQuery):
     n = await requeue_failed()
-    await c.message.edit_text(f"Возвращено в очередь: {n}", reply_markup=menu())
+    await c.message.edit_text(f"Возвращено: {n}", reply_markup=menu())
 
 async def main():
     await db_init()
@@ -905,7 +811,5 @@ async def main():
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
-        pass
+    try: asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit): pass

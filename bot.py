@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import hashlib
 import json
 import logging
@@ -16,18 +15,18 @@ from playwright.async_api import async_playwright
 from aiogram import Bot, Dispatcher, Router, F
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Message, BufferedInputFile
+from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
-OWNER_TG = os.getenv("OWNER_TG", "").strip()
+OWNER_TG = os.getenv("OWNER_TG", "@Natalikcs").strip() # Твой ник в тг
 FERNET_KEY = os.getenv("FERNET_KEY", "")
 DB_PATH = os.getenv("DB_PATH", "bot.sqlite3")
 HEADLESS = os.getenv("HEADLESS", "1") == "1"
@@ -296,30 +295,32 @@ SITES = {
         "card_js": r"""
         () => {
           const out = [];
-          const cards = document.querySelectorAll('article.card-post, .card-post');
+          const cards = document.querySelectorAll('.card-post, article.card-post, .card-post-vip');
           for (const card of cards) {
-            const linkEl = card.querySelector('a.card-post__link-wrap') || card.querySelector('a[href*="/ru/"]');
+            const linkEl = card.querySelector('a.card-post__link-wrap') 
+                        || card.querySelector('a.card-post-vip__link-wrap')
+                        || card.querySelector('a[href*="/ru/"]');
             if (!linkEl) continue;
             const href = linkEl.href.split('#')[0].split('?')[0];
             let path;
             try { path = new URL(href).pathname; } catch (e) { continue; }
-            const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/);
+            const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/) || path.match(/(\d+)$/);
             if (!m) continue;
             const listing_id = m[1];
             if (out.find(r => r.listing_id === listing_id)) continue;
             let uid = null, uname = "", uavatar = "";
-            const userLink = card.querySelector('a.card-post__user');
+            const userLink = card.querySelector('a.card-post__user, a.info-user');
             if (userLink) {
               const mm = (userLink.getAttribute('href') || '').match(/\/user\/(\d+)/);
               if (mm) uid = mm[1];
-              const nameEl = userLink.querySelector('.card-post__user-name');
+              const nameEl = userLink.querySelector('.card-post__user-name, .user-info__name');
               if (nameEl) uname = nameEl.textContent.trim();
               const img = userLink.querySelector('img');
               if (img) uavatar = img.src;
             }
             let title = (linkEl.getAttribute('title') || '').trim();
             if (!title) {
-              const titleEl = card.querySelector('.card-post__title');
+              const titleEl = card.querySelector('.card-post__title, .vip-info__title');
               if (titleEl) title = titleEl.textContent.trim();
             }
             out.push({ listing_id, target_user_id: uid || ('lst'+listing_id), title: title.slice(0,70), url: href, user_name: uname, user_avatar: uavatar });
@@ -403,7 +404,7 @@ def proxy_cfg(p):
     return cfg
 
 class SiteAdapter:
-    def __init__(self, acc, status_callback=None, screenshot_chat_id=None):
+    def __init__(self, acc, status_callback=None):
         self.acc = acc
         self.cfg = SITES[acc["site"]]
         self._pw = None
@@ -411,7 +412,6 @@ class SiteAdapter:
         self.ctx = None
         self.page = None
         self.status_callback = status_callback
-        self.screenshot_chat_id = screenshot_chat_id
 
     async def __aenter__(self):
         self._pw = await async_playwright().start()
@@ -508,35 +508,12 @@ class SiteAdapter:
                     await self.status_callback(f"❌ Ошибка загрузки: {e}")
                 break
             
-            await asyncio.sleep(random.uniform(2, 3))
-            
-            # Ждём появления карточек
             try:
-                await self.page.wait_for_selector('article.card-post', timeout=10000)
+                await self.page.wait_for_selector('.card-post, article.card-post, .card-post-vip', timeout=15000)
             except Exception:
                 pass
-
-            # ДЕБАГ: Скриншот и HTML только для первой страницы
-            if page_num == 1 and self.screenshot_chat_id:
-                try:
-                    screenshot_bytes = await self.page.screenshot(full_page=False)
-                    await bot.send_photo(
-                        chat_id=self.screenshot_chat_id,
-                        photo=BufferedInputFile(screenshot_bytes, filename="debug_parse.png"),
-                        caption="📸 Скриншот страницы парсинга"
-                    )
-                    html_content = await self.page.content()
-                    with open("debug_page.html", "w", encoding="utf-8") as f:
-                        f.write(html_content)
-                    with open("debug_page.html", "rb") as f:
-                        await bot.send_document(
-                            chat_id=self.screenshot_chat_id,
-                            document=BufferedInputFile(f.read(), filename="debug_page.html"),
-                            caption="📄 HTML страницы парсинга"
-                        )
-                    print("[DEBUG] Скриншот и HTML отправлены в Telegram")
-                except Exception as e:
-                    print(f"[DEBUG] Ошибка отправки отладки: {e}")
+            
+            await asyncio.sleep(random.uniform(2, 3))
 
             last_count = len(rows)
             stagnant_rounds = 0
@@ -545,7 +522,7 @@ class SiteAdapter:
             while len(rows) < limit:
                 scroll_num += 1
                 await self.page.mouse.wheel(0, 3000)
-                await asyncio.sleep(random.uniform(0.8, 1.5))
+                await asyncio.sleep(random.uniform(1.0, 1.5))
                 
                 new_items = 0
                 for r in (await self.page.evaluate(self.cfg["card_js"]) or []):
@@ -559,7 +536,7 @@ class SiteAdapter:
                 
                 if new_items == 0:
                     stagnant_rounds += 1
-                    if stagnant_rounds >= 10:
+                    if stagnant_rounds >= 8:
                         break
                 else:
                     stagnant_rounds = 0
@@ -603,17 +580,6 @@ class SiteAdapter:
         finally:
             await p.close()
 
-    async def get_new_messages(self):
-        p = await self.ctx.new_page()
-        try:
-            await p.goto(self.cfg["inbox_url"], wait_until="domcontentloaded")
-            await asyncio.sleep(2)
-            return []
-        except Exception:
-            return []
-        finally:
-            await p.close()
-
 def make_progress_bar(current, total, length=10):
     if total == 0:
         return "[░░░░░░░░░░]"
@@ -636,11 +602,10 @@ async def account_loop(acc_id, stop, notify_chat_id):
         nonlocal recent_sends
         if add_send:
             recent_sends.append(add_send)
-            if len(recent_sends) > 5:
-                recent_sends.pop(0)
+            # Все отправки за день будут в статусе. Список не обрезается.
         
         log_text = "\n".join(recent_sends) if recent_sends else "Пока нет отправок."
-        full_text = f"🤖 <b>Акк #{acc_id} ({site_name})</b>\n{text}\n\n<b>Последние отправки:</b>\n{log_text}"
+        full_text = f"🤖 <b>Акк #{acc_id} ({site_name})</b>\n{text}\n\n<b>Отправки:</b>\n{log_text}"
         try:
             await bot.edit_message_text(
                 chat_id=notify_chat_id,
@@ -991,7 +956,7 @@ async def tgt_data(m: Message, state: FSMContext):
 
     total = 0
     try:
-        async with SiteAdapter(acc, status_callback=update_parse_status, screenshot_chat_id=m.chat.id) as ad:
+        async with SiteAdapter(acc, status_callback=update_parse_status) as ad:
             if not await ad.is_logged(): await ad.login()
             for line in m.text.splitlines():
                 if line.strip():

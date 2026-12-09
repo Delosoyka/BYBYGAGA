@@ -99,6 +99,11 @@ async def get_account(acc_id):
         cur = await c.execute("SELECT * FROM accounts WHERE id=?", (acc_id,))
         return await cur.fetchone()
 
+async def del_account(acc_id):
+    async with aiosqlite.connect(DB_PATH) as c:
+        await c.execute("DELETE FROM accounts WHERE id=?", (acc_id,))
+        await c.commit()
+
 async def accounts_of(owner_id):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
@@ -201,15 +206,17 @@ async def get_stats():
             out[name] = (await cur.fetchone())[0]
         return out
 
-# ---------------- ТЕКСТЫ ----------------
+# ---------------- МОЩНЫЙ ГЕНЕРАТОР ТЕКСТОВ (Spintax) ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
 
 def _spintax(text):
+    # Обрабатываем {вариант1|вариант2}
     while True:
         m = SPIN.search(text)
         if not m: break
         text = text[:m.start()] + random.choice(m.group(1).split("|")) + text[m.end():]
+    # Обрабатываем [необязательный текст]
     while True:
         m = OPT.search(text)
         if not m: break
@@ -217,14 +224,21 @@ def _spintax(text):
     return text
 
 TEMPLATES = [
-    "Здравствуйте! Подскажите, «%TITLE%» ещё актуально? Очень ищу именно такой вариант.",
-    "Добрый день! Увидела ваше объявление «%TITLE%». Ещё продаёте?",
-    "Приветствую! По объявлению «%TITLE%» — подскажете пару деталей?",
-    "Здравствуйте! Интересует «%TITLE%». Оно ещё есть в наличии?",
-    "Добрый день! Пишу по объявлению «%TITLE%» — актуально ещё?",
+    "{Добрый день|Здравствуйте|Приветствую}! {Извините за беспокойство|Прошу прощения за беспокойство|Извините, что отвлекаю}, «%TITLE%» ещё {актуальна|актуально|в силе|продается}?",
+    "{Здравствуйте|Добрый день|Привет}! {Увидела|Заметила|Нашла} ваше объявление «%TITLE%». Оно ещё {актуально|в наличии|продается}? {Извините, если не вовремя|Прошу прощения за беспокойство}.",
+    "{Добрый день|Здравствуйте}! {Извините, что пишу|Извините за беспокойство}, по объявлению «%TITLE%» — {оно ещё актуально|ещё продаёте|в силе}?",
+    "{Приветствую|Здравствуйте}! {Ищу|Присматриваю} {похожую вещь|что-то подобное} и наткнулась на ваше «%TITLE%». {Ещё актуально|Не продали ещё}?",
+    "{Здравствуйте|Добрый день}! {Простите за беспокойство|Извините за беспокойство}, «%TITLE%» {ещё актуально|ещё продаётся}? {Хотела бы уточнить пару деталей|Интересует пара моментов}."
 ]
-CTA = ["Если да, напишите мне в телеграм: %TG%", "Мне удобнее в тг: %TG% — напишите туда.", "Связь через телеграм: %TG%"]
-TAILS = ["Спасибо!", "Буду ждать.", "Заранее спасибо.", "Ответьте, пожалуйста."]
+
+CTA = [
+    "{Если да|Если ещё актуально|Если не продали}, {напишите|черкните|скиньте сообщение} мне в телеграм: %TG%, {я там быстрее отвечу|я там всегда на связи}.",
+    "{Мне удобнее|Проще} общаться в тг: %TG%. {Напишите туда|Черкните туда}, {пожалуйста|если не сложно}.",
+    "Давайте {свяжемся|пообщаемся} в телеграме? Мой ник: %TG%. {Я там быстрее отвечу|Там удобнее}.",
+    "Для связи пишите в тг: %TG%. {Я быстро отвечаю|Я на связи}."
+]
+
+TAILS = ["{Спасибо|Заранее спасибо}!", "{Буду ждать|Жду ответа}.", "{Хорошего дня|Всего доброго}!"]
 
 def text_hash(text):
     norm = re.sub(r"\s+", " ", text.lower()).strip()
@@ -481,7 +495,6 @@ async def account_loop(acc_id, stop, notify_chat_id):
                 continue
 
             async with SiteAdapter(acc) as ad:
-                # ЖЕСТКИЙ ЛОГИН ПРИ СТАРТЕ
                 if acc["status"] == "new" or not acc["state"] or not await ad.is_logged():
                     await log("🔄 Пытаюсь авторизоваться...")
                     try:
@@ -489,7 +502,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         await log("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку.")
                     except Exception as e:
                         await log(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
-                        await asyncio.sleep(300) # Ждем 5 мин и пробуем снова
+                        await asyncio.sleep(300)
                         continue
                 else:
                     await log("✅ Сессия активна. Начинаю рассылку.")
@@ -516,7 +529,8 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     if ok:
                         await save_sent(t["id"], acc_id, text, h)
                         n = await incr_today(acc_id)
-                        await log(f"✅ Написал: <b>{t['user_name']}</b>", target=t)
+                        gender_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
+                        await log(f"✅ Написал: {gender_icon} <b>{t['user_name']}</b>", target=t)
                     else:
                         await mark_target(t["id"], "failed")
                         await log(f"⚠️ Не смог отправить (кнопка не найдена).")
@@ -628,7 +642,7 @@ class AddTgt(StatesGroup): site = State(); data = State()
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Бот готов к работе. Нажмите Старт.", reply_markup=menu())
+    await m.answer("Бот готов к работе.", reply_markup=menu())
 
 @router.callback_query(F.data == "back_to_menu")
 async def back_to_menu(c: CallbackQuery, state: FSMContext):
@@ -722,8 +736,49 @@ async def acc_proxy(m: Message, state: FSMContext):
 async def acc_list(c: CallbackQuery):
     rows = await accounts_of(c.from_user.id)
     if not rows: return await c.message.edit_text("Аккаунтов нет.", reply_markup=menu())
-    out = [f"#{a['id']} · {a['login']} · {a['status']}" for a in rows]
-    await c.message.edit_text("\n".join(out), reply_markup=menu())
+    
+    kb = InlineKeyboardBuilder()
+    for a in rows:
+        kb.button(text=f"#{a['id']} {a['login'][:10]}... ({a['status']})", callback_data=f"acc_info:{a['id']}")
+    kb.button(text="🔙 Назад", callback_data="back_to_menu")
+    kb.adjust(1)
+    await c.message.edit_text("Выберите аккаунт для управления:", reply_markup=kb.as_markup())
+
+@router.callback_query(F.data.startswith("acc_info:"))
+async def acc_info(c: CallbackQuery):
+    acc_id = int(c.data.split(":")[1])
+    acc = await get_account(acc_id)
+    if not acc: return await c.answer("Аккаунт не найден.")
+    
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🔍 Проверить", callback_data=f"acc_check:{acc_id}")
+    kb.button(text="🗑 Удалить", callback_data=f"acc_del:{acc_id}")
+    kb.button(text="🔙 Назад", callback_data="acc:list")
+    kb.adjust(2)
+    
+    await c.message.edit_text(
+        f"Аккаунт <b>#{acc['id']}</b>\nЛогин: <code>{acc['login']}</code>\nСтатус: <b>{acc['status']}</b>\nЦелей сегодня: {await today_count(acc_id)}",
+        reply_markup=kb.as_markup())
+
+@router.callback_query(F.data.startswith("acc_check:"))
+async def acc_check(c: CallbackQuery):
+    acc_id = int(c.data.split(":")[1])
+    acc = await get_account(acc_id)
+    if not acc: return await c.answer("Аккаунт не найден.")
+    
+    await c.message.edit_text("🔄 Проверяю авторизацию...")
+    try:
+        async with SiteAdapter(acc) as ad:
+            await ad.login()
+        await c.message.edit_text("✅ Авторизация успешна!", reply_markup=menu())
+    except Exception as e:
+        await c.message.edit_text(f"❌ Ошибка авторизации: {str(e)[:100]}", reply_markup=menu())
+
+@router.callback_query(F.data.startswith("acc_del:"))
+async def acc_del(c: CallbackQuery):
+    acc_id = int(c.data.split(":")[1])
+    await del_account(acc_id)
+    await c.message.edit_text("🗑 Аккаунт удален.", reply_markup=menu())
 
 @router.callback_query(F.data == "tgt:add")
 async def tgt_add(c: CallbackQuery, state: FSMContext):

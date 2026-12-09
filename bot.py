@@ -119,7 +119,6 @@ async def set_account(acc_id, **kw):
         await c.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*kw.values(), acc_id))
         await c.commit()
 
-# ---------------- ОПРЕДЕЛЕНИЕ ПОЛА ----------------
 FEMALE_NAMES = ["анна", "мария", "елена", "ольга", "наталья", "ирина", "татьяна", "светлана", "юлия", "екатерина", "дарья", "анастасия", "виктория", "евгения", "валентина", "галина", "людмила", "марина", "вера", "любовь"]
 MALE_NAMES = ["александр", "дмитрий", "максим", "сергей", "андрей", "алексей", "артем", "илья", "кирилл", "михаил", "никита", "матвей", "роман", "егор", "иван", "павел", "евгений", "владимир", "николай"]
 
@@ -206,17 +205,14 @@ async def get_stats():
             out[name] = (await cur.fetchone())[0]
         return out
 
-# ---------------- МОЩНЫЙ ГЕНЕРАТОР ТЕКСТОВ (Spintax) ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
 
 def _spintax(text):
-    # Обрабатываем {вариант1|вариант2}
     while True:
         m = SPIN.search(text)
         if not m: break
         text = text[:m.start()] + random.choice(m.group(1).split("|")) + text[m.end():]
-    # Обрабатываем [необязательный текст]
     while True:
         m = OPT.search(text)
         if not m: break
@@ -230,14 +226,12 @@ TEMPLATES = [
     "{Приветствую|Здравствуйте}! {Ищу|Присматриваю} {похожую вещь|что-то подобное} и наткнулась на ваше «%TITLE%». {Ещё актуально|Не продали ещё}?",
     "{Здравствуйте|Добрый день}! {Простите за беспокойство|Извините за беспокойство}, «%TITLE%» {ещё актуально|ещё продаётся}? {Хотела бы уточнить пару деталей|Интересует пара моментов}."
 ]
-
 CTA = [
     "{Если да|Если ещё актуально|Если не продали}, {напишите|черкните|скиньте сообщение} мне в телеграм: %TG%, {я там быстрее отвечу|я там всегда на связи}.",
     "{Мне удобнее|Проще} общаться в тг: %TG%. {Напишите туда|Черкните туда}, {пожалуйста|если не сложно}.",
     "Давайте {свяжемся|пообщаемся} в телеграме? Мой ник: %TG%. {Я там быстрее отвечу|Там удобнее}.",
     "Для связи пишите в тг: %TG%. {Я быстро отвечаю|Я на связи}."
 ]
-
 TAILS = ["{Спасибо|Заранее спасибо}!", "{Буду ждать|Жду ответа}.", "{Хорошего дня|Всего доброго}!"]
 
 def text_hash(text):
@@ -259,7 +253,6 @@ async def make_message(target):
     text = render_message(title)
     return text, text_hash(text)
 
-# ---------------- ПЛОЩАДКА ----------------
 SITES = {
     "leboard": {
         "base": "https://leboard.ru",
@@ -322,6 +315,23 @@ INBOX_JS = r"""
         out.push({ link: href, text: text });
     }
     return out;
+}
+"""
+
+# Скрипт для сбора всех ссылок на категории с главной страницы
+CATEGORY_LINKS_JS = r"""
+() => {
+  const links = new Set();
+  document.querySelectorAll('a[href*="/ru/"]').forEach(a => {
+    const href = a.getAttribute('href');
+    // Ищем ссылки на категории/города (без цифр в конце, чтобы не брать сами объявления)
+    if (href && !href.match(/_\d+$/) && !href.match(/-\d+$/)) {
+      if (!href.includes('?') && !href.includes('post-web')) {
+        links.add(a.href);
+      }
+    }
+  });
+  return Array.from(links);
 }
 """
 
@@ -388,16 +398,14 @@ class SiteAdapter:
         await asyncio.sleep(random.uniform(2, 4))
         
         login = await first_visible(self.page, self.cfg["login_fields"], 15000)
-        if not login:
-            raise RuntimeError("login: не нашёл поле почты")
+        if not login: raise RuntimeError("login: не нашёл поле почты")
             
         await login.click()
         await self.page.keyboard.type(self.acc["login"], delay=30)
         await asyncio.sleep(0.5)
         
         pwd = await first_visible(self.page, self.cfg["pass_fields"], 8000)
-        if not pwd:
-            raise RuntimeError("login: не нашёл поле пароля")
+        if not pwd: raise RuntimeError("login: не нашёл поле пароля")
             
         await pwd.click()
         await self.page.keyboard.type(acc_password(self.acc), delay=30)
@@ -413,7 +421,55 @@ class SiteAdapter:
             
         await set_account(self.acc["id"], state=json.dumps(await self.ctx.storage_state()), status="ok")
 
+    async def collect_all_site(self):
+        """Проходит по всему сайту, собирает ссылки на категории и парсит их"""
+        if not await self.is_logged():
+            await self.login()
+
+        logging.info("Начинаю глобальный сбор по всему сайту...")
+        
+        # 1. Заходим на главную
+        await self.page.goto(self.cfg["base"] + "/ru", wait_until="domcontentloaded", timeout=60000)
+        await asyncio.sleep(3)
+        
+        # 2. Собираем ссылки на все категории/города
+        categories = await self.page.evaluate(CATEGORY_LINKS_JS)
+        logging.info(f"Найдено {len(categories)} разделов для обхода.")
+        
+        all_rows = []
+        seen = set()
+        
+        # 3. Проходимся по каждой категории
+        for i, cat_url in enumerate(categories):
+            # Ограничим до 20 категорий, чтобы не спамить слишком долго (можно изменить)
+            if i >= 20: 
+                break
+                
+            logging.info(f"[{i+1}/{len(categories)}] Сбор из: {cat_url}")
+            try:
+                await self.page.goto(cat_url, wait_until="domcontentloaded", timeout=30000)
+                await asyncio.sleep(random.uniform(1, 2))
+                for _ in range(2):
+                    await self.page.mouse.wheel(0, 2000)
+                    await asyncio.sleep(0.5)
+                
+                rows = await self.page.evaluate(CARD_JS)
+                for r in (rows or []):
+                    if r["listing_id"] not in seen:
+                        seen.add(r["listing_id"])
+                        all_rows.append(r)
+            except Exception as e:
+                logging.warning(f"Ошибка на {cat_url}: {e}")
+                continue
+                
+        logging.info(f"Глобальный сбор завершен. Всего найдено: {len(all_rows)}")
+        return all_rows
+
     async def collect(self, url_or_path, limit=500, pages=10):
+        # Если пришла ссылка на главную, запускаем глобальный парсинг
+        if url_or_path.strip() in [self.cfg["base"], self.cfg["base"] + "/", self.cfg["base"] + "/ru", self.cfg["base"] + "/ru/"]:
+            return await self.collect_all_site()
+
         if not await self.is_logged():
             await self.login()
 
@@ -421,7 +477,10 @@ class SiteAdapter:
         rows, seen = [], set()
         for page_num in range(1, max(pages, 1) + 1):
             url = base_url + (self.cfg["page_param"] + str(page_num) if page_num > 1 else "")
-            await self.page.goto(url, wait_until="domcontentloaded")
+            try:
+                await self.page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            except Exception:
+                break
             await asyncio.sleep(random.uniform(2, 3))
             for _ in range(2):
                 await self.page.mouse.wheel(0, 2000)
@@ -436,17 +495,20 @@ class SiteAdapter:
     async def send(self, target, text):
         p = await self.ctx.new_page()
         try:
-            await p.goto(target["url"], wait_until="domcontentloaded")
-            await asyncio.sleep(2.0)
-            btn = await first_visible(p, self.cfg["chat_btn"], 8000)
+            await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
+            await asyncio.sleep(1.0) 
+            
+            btn = await first_visible(p, self.cfg["chat_btn"], 5000)
             if not btn: return False
             await btn.click()
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(0.8) 
+            
             box = await first_visible(p, self.cfg["input"], 5000)
             if not box: return False
             await box.click()
-            await p.keyboard.type(text, delay=10)
-            await asyncio.sleep(0.5)
+            await p.keyboard.type(text, delay=5) 
+            await asyncio.sleep(0.3)
+            
             send_btn = await first_visible(p, self.cfg["send"], 3000)
             if send_btn:
                 if await send_btn.is_disabled():
@@ -455,7 +517,8 @@ class SiteAdapter:
                 await send_btn.click()
             else:
                 await p.keyboard.press("Enter")
-            await asyncio.sleep(2.0)
+                
+            await asyncio.sleep(1.5)
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
             return False
@@ -475,7 +538,6 @@ class SiteAdapter:
         finally:
             await p.close()
 
-# ---------------- ВОРКЕРЫ ----------------
 async def account_loop(acc_id, stop, notify_chat_id):
     async def log(text, target=None):
         msg_text = f"🤖 Акк #{acc_id}: {text}"
@@ -499,13 +561,13 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     await log("🔄 Пытаюсь авторизоваться...")
                     try:
                         await ad.login()
-                        await log("✅ УСПЕШНО АВТОРИЗОВАЛСЯ! Начинаю рассылку.")
+                        await log("✅ УСПЕШНО АВТОРИЗОВАЛСЯ!")
                     except Exception as e:
                         await log(f"❌ НЕ СМОГ ЗАЙТИ: {str(e)[:100]}")
                         await asyncio.sleep(300)
                         continue
                 else:
-                    await log("✅ Сессия активна. Начинаю рассылку.")
+                    await log("✅ Сессия активна.")
                 
                 acc = await get_account(acc_id)
 
@@ -524,13 +586,14 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         ok = await ad.send(t, text)
                     except Exception as e:
                         ok = False
-                        await log(f"❌ Ошибка при отправке: {str(e)[:100]}")
                     
                     if ok:
                         await save_sent(t["id"], acc_id, text, h)
                         n = await incr_today(acc_id)
-                        gender_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
-                        await log(f"✅ Написал: {gender_icon} <b>{t['user_name']}</b>", target=t)
+                        uname = t['user_name'] if t['user_name'] else "Неизвестный"
+                        g_icon = "👩" if t['gender'] == 'female' else "👨" if t['gender'] == 'male' else "👤"
+                        title = (t['title'] or "")[:30] + "..."
+                        await log(f"✅ Написал: {g_icon} <b>{uname}</b>\nТовар: {title}", target=t)
                     else:
                         await mark_target(t["id"], "failed")
                         await log(f"⚠️ Не смог отправить (кнопка не найдена).")
@@ -569,7 +632,6 @@ async def inbox_loop(acc_id, stop, notify_chat_id):
         except Exception: pass
         await asyncio.sleep(120)
 
-# ---------------- ТЕЛЕГРАМ ----------------
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 router = Router()
 TASKS, STOPS = {}, {}
@@ -642,7 +704,7 @@ class AddTgt(StatesGroup): site = State(); data = State()
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Бот готов к работе.", reply_markup=menu())
+    await m.answer("Бот готов к работе. Нажми Старт.", reply_markup=menu())
 
 @router.callback_query(F.data == "back_to_menu")
 async def back_to_menu(c: CallbackQuery, state: FSMContext):
@@ -792,7 +854,7 @@ async def tgt_add(c: CallbackQuery, state: FSMContext):
 async def tgt_site(c: CallbackQuery, state: FSMContext):
     await state.update_data(site=c.data.split(":")[1])
     await state.set_state(AddTgt.data)
-    await c.message.edit_text("Пришли ссылку на категорию (например, https://leboard.ru/ru/moskva):")
+    await c.message.edit_text("Пришли ссылку. Если скинешь https://leboard.ru, бот обойдет ВЕСЬ сайт (займет 10-15 мин):")
 
 @router.message(AddTgt.data)
 async def tgt_data(m: Message, state: FSMContext):
@@ -800,7 +862,7 @@ async def tgt_data(m: Message, state: FSMContext):
     await state.clear()
     acc = next((a for a in await accounts_of(m.from_user.id) if a["site"] == d.get("site")), None)
     if not acc: return await m.answer("Сначала добавь аккаунт.", reply_markup=menu())
-    await m.answer("Собираю...")
+    await m.answer("Начинаю сбор (если это главная, обход займет 10-15 минут)...")
     total = 0
     try:
         async with SiteAdapter(acc) as ad:

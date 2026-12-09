@@ -307,7 +307,6 @@ UAS = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
 ]
 
-# ИСПРАВЛЕННЫЙ СКРИПТ СБОРА ОБЪЯВЛЕНИЙ
 CARD_JS = r"""
 () => {
   const out = [];
@@ -317,14 +316,12 @@ CARD_JS = r"""
     let path;
     try { path = new URL(href).pathname; } catch (e) { continue; }
     
-    // Ищем ID объявления (цифры в конце). На Leboard перед ними стоит "_"
     const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/);
     if (!m) continue;
     
     const listing_id = m[1];
     if (out.find(r => r.listing_id === listing_id)) continue;
 
-    // Ищем ID пользователя
     let uid = null;
     let box = a.closest('article') || a.closest('div');
     for (let i = 0; i < 8 && box && !uid; i++) {
@@ -336,7 +333,6 @@ CARD_JS = r"""
       box = box.parentElement;
     }
 
-    // Заголовок
     let title = (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ');
     if (!title) {
       const h3 = box ? box.querySelector('h3') : null;
@@ -739,4 +735,67 @@ async def tgt_data(m: Message, state: FSMContext):
     except Exception as e:
         await m.answer(f"Ошибка сбора: {str(e)[:200]}", reply_markup=menu())
         return
-    await m.answer
+    await m.answer(f"Добавлено новых целей: {total}", reply_markup=menu())
+
+@router.callback_query(F.data == "run")
+async def run(c: CallbackQuery):
+    started = 0
+    for a in await accounts_of(c.from_user.id):
+        if a["id"] in TASKS and not TASKS[a["id"]].done():
+            continue
+        stop = asyncio.Event()
+        STOPS[a["id"]] = stop
+        TASKS[a["id"]] = asyncio.create_task(account_loop(a["id"], stop, notify_for(c.from_user.id)))
+        started += 1
+    await c.message.edit_text(f"Запущено аккаунтов: {started}", reply_markup=menu())
+
+@router.callback_query(F.data == "stop")
+async def stop(c: CallbackQuery):
+    cnt = 0
+    for ev in STOPS.values():
+        ev.set()
+        cnt += 1
+    TASKS.clear()
+    STOPS.clear()
+    await c.message.edit_text(f"Остановлено: {cnt}", reply_markup=menu())
+
+@router.callback_query(F.data == "stats")
+async def stats(c: CallbackQuery):
+    s = await get_stats()
+    await c.message.edit_text(
+        f"Аккаунтов: {s['accounts']}\n"
+        f"Новых целей: {s['targets_new']}\n"
+        f"Отправлено: {s['targets_sent']}\n"
+        f"Ошибок: {s['targets_failed']}\n"
+        f"Всего сообщений: {s['sent_total']}",
+        reply_markup=menu())
+
+@router.callback_query(F.data == "retry")
+async def retry(c: CallbackQuery):
+    n = await requeue_failed()
+    await c.message.edit_text(f"Возвращено в очередь: {n}", reply_markup=menu())
+
+async def autostart():
+    if not AUTOSTART:
+        return
+    for a in await all_accounts():
+        if a["id"] in TASKS:
+            continue
+        stop = asyncio.Event()
+        STOPS[a["id"]] = stop
+        TASKS[a["id"]] = asyncio.create_task(account_loop(a["id"], stop, notify_for(a["owner_id"])))
+
+async def main():
+    await db_init()
+    await resolve_owner_tg()
+    await autostart()
+    logging.info("bot started, OWNER_TG=%s, AUTOSTART=%s", OWNER_TG or "(пусто)", AUTOSTART)
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(router)
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass

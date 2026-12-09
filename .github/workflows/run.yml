@@ -1,0 +1,53 @@
+name: bot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: bot
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: install
+        run: |
+          pip install aiogram aiosqlite cryptography playwright
+          playwright install --with-deps chromium
+
+      - name: run bot
+        env:
+          PYTHONUNBUFFERED: "1"
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
+          OWNER_TG: ${{ secrets.OWNER_TG }}
+          FERNET_KEY: ${{ secrets.FERNET_KEY }}
+          HEADLESS: "1"
+          AUTOSTART: "1"
+          DAILY_CAP: "20"
+          MIN_DELAY: "90"
+          MAX_DELAY: "240"
+          WORK_HOURS: "9-23"
+        run: python bot.py
+
+      - name: save db
+        if: always()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -f bot.sqlite3 || true
+          git commit -m "db $(date -u +%F_%T)" || true
+          git push || true

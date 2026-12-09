@@ -92,13 +92,11 @@ CREATE TABLE IF NOT EXISTS counters(
 );
 """
 
-
 async def db_init():
     async with aiosqlite.connect(DB_PATH) as c:
         await c.executescript(SCHEMA)
         await c.execute("UPDATE targets SET status='new' WHERE status='inflight'")
         await c.commit()
-
 
 async def add_account(owner_id, site, login, password, proxy=None):
     async with aiosqlite.connect(DB_PATH) as c:
@@ -109,13 +107,11 @@ async def add_account(owner_id, site, login, password, proxy=None):
         await c.commit()
         return cur.lastrowid
 
-
 async def get_account(acc_id):
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         cur = await c.execute("SELECT * FROM accounts WHERE id=?", (acc_id,))
         return await cur.fetchone()
-
 
 async def accounts_of(owner_id):
     async with aiosqlite.connect(DB_PATH) as c:
@@ -123,24 +119,20 @@ async def accounts_of(owner_id):
         cur = await c.execute("SELECT * FROM accounts WHERE owner_id=? ORDER BY id", (owner_id,))
         return await cur.fetchall()
 
-
 async def all_accounts():
     async with aiosqlite.connect(DB_PATH) as c:
         c.row_factory = aiosqlite.Row
         cur = await c.execute("SELECT * FROM accounts ORDER BY id")
         return await cur.fetchall()
 
-
 def acc_password(acc) -> str:
     return fernet.decrypt(acc["pass_enc"].encode()).decode()
-
 
 async def set_account(acc_id, **kw):
     cols = ", ".join(f"{k}=?" for k in kw)
     async with aiosqlite.connect(DB_PATH) as c:
         await c.execute(f"UPDATE accounts SET {cols} WHERE id=?", (*kw.values(), acc_id))
         await c.commit()
-
 
 async def add_targets(site, rows):
     added = 0
@@ -153,7 +145,6 @@ async def add_targets(site, rows):
             added += cur.rowcount
         await c.commit()
     return added
-
 
 async def claim_next_target(site):
     async with aiosqlite.connect(DB_PATH) as c:
@@ -171,19 +162,16 @@ async def claim_next_target(site):
         cur = await c.execute("SELECT * FROM targets WHERE id=?", (row["id"],))
         return await cur.fetchone()
 
-
 async def mark_target(tid, status):
     async with aiosqlite.connect(DB_PATH) as c:
         await c.execute("UPDATE targets SET status=? WHERE id=?", (status, tid))
         await c.commit()
-
 
 async def requeue_failed():
     async with aiosqlite.connect(DB_PATH) as c:
         cur = await c.execute("UPDATE targets SET status='new', attempts=0 WHERE status='failed'")
         await c.commit()
         return cur.rowcount
-
 
 async def save_sent(target_id, account_id, text, text_hash, code):
     async with aiosqlite.connect(DB_PATH) as c:
@@ -192,12 +180,10 @@ async def save_sent(target_id, account_id, text, text_hash, code):
         await c.execute("UPDATE targets SET status='sent' WHERE id=?", (target_id,))
         await c.commit()
 
-
 async def text_used(text_hash):
     async with aiosqlite.connect(DB_PATH) as c:
         cur = await c.execute("SELECT 1 FROM sent WHERE text_hash=?", (text_hash,))
         return await cur.fetchone() is not None
-
 
 async def incr_today(acc_id):
     day = time.strftime("%Y-%m-%d")
@@ -208,14 +194,12 @@ async def incr_today(acc_id):
         cur = await c.execute("SELECT n FROM counters WHERE account_id=? AND day=?", (acc_id, day))
         return (await cur.fetchone())[0]
 
-
 async def today_count(acc_id):
     async with aiosqlite.connect(DB_PATH) as c:
         cur = await c.execute("SELECT n FROM counters WHERE account_id=? AND day=?",
                               (acc_id, time.strftime("%Y-%m-%d")))
         r = await cur.fetchone()
         return r[0] if r else 0
-
 
 async def get_stats():
     async with aiosqlite.connect(DB_PATH) as c:
@@ -231,11 +215,9 @@ async def get_stats():
             out[name] = (await cur.fetchone())[0]
         return out
 
-
 # ---------------- тексты ----------------
 SPIN = re.compile(r"\{([^{}]*)\}")
 OPT = re.compile(r"\[([^\[\]]*)\]")
-
 
 def _spintax(text):
     while True:
@@ -249,7 +231,6 @@ def _spintax(text):
             break
         text = text[:m.start()] + random.choice(["", m.group(1)]) + text[m.end():]
     return text
-
 
 TEMPLATES = [
     "{Здравствуйте|Добрый день|Приветствую}! {Подскажите|Уточню|Спрошу}, объявление «%TITLE%» ещё актуально?",
@@ -270,22 +251,18 @@ CTA = [
 TAILS = ["Спасибо!", "Буду ждать.", "Заранее спасибо.", "Ответьте, пожалуйста.", "Спасибо за ответ."]
 ALPH = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-
 def new_code():
     return "".join(random.choice(ALPH) for _ in range(4))
-
 
 def text_hash(text):
     norm = re.sub(r"\s+", " ", text.lower()).strip()
     return hashlib.sha256(norm.encode()).hexdigest()
-
 
 def render_message(title):
     tg = OWNER_TG or "телеграм"
     t = random.choice(TEMPLATES).replace("%TITLE%", (title or "ваше объявление")[:70])
     c = random.choice(CTA).replace("%TG%", tg)
     return _spintax(f"{t}\n\n{c}\n{random.choice(TAILS)}")
-
 
 async def make_message(target):
     title = target["title"] or "ваше объявление"
@@ -302,7 +279,6 @@ async def make_message(target):
     code = new_code()
     text = f"{render_message(title)}\n\n[{code}]"
     return text, code, text_hash(text)
-
 
 # ---------------- площадка ----------------
 SITES = {
@@ -331,6 +307,7 @@ UAS = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
 ]
 
+# ИСПРАВЛЕННЫЙ СКРИПТ СБОРА ОБЪЯВЛЕНИЙ
 CARD_JS = r"""
 () => {
   const out = [];
@@ -339,14 +316,18 @@ CARD_JS = r"""
     const href = a.href.split('#')[0].split('?')[0];
     let path;
     try { path = new URL(href).pathname; } catch (e) { continue; }
-    const m = path.match(/^\/ru\/.+-(\d+)$/);
+    
+    // Ищем ID объявления (цифры в конце). На Leboard перед ними стоит "_"
+    const m = path.match(/_(\d+)$/) || path.match(/-(\d+)$/);
     if (!m) continue;
+    
     const listing_id = m[1];
     if (out.find(r => r.listing_id === listing_id)) continue;
 
+    // Ищем ID пользователя
     let uid = null;
-    let box = a.closest('div');
-    for (let i = 0; i < 6 && box && !uid; i++) {
+    let box = a.closest('article') || a.closest('div');
+    for (let i = 0; i < 8 && box && !uid; i++) {
       const u = box.querySelector('a[href*="/user/"]');
       if (u) {
         const mm = (u.getAttribute('href') || '').match(/\/user\/(\d+)/);
@@ -355,17 +336,23 @@ CARD_JS = r"""
       box = box.parentElement;
     }
 
+    // Заголовок
+    let title = (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!title) {
+      const h3 = box ? box.querySelector('h3') : null;
+      if (h3) title = h3.textContent.trim();
+    }
+
     out.push({
       listing_id: listing_id,
       target_user_id: uid || ('lst' + listing_id),
-      title: (a.getAttribute('title') || a.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 70),
+      title: title.slice(0, 70),
       url: href
     });
   }
   return out;
 }
 """
-
 
 async def first_visible(page, selectors, timeout=8000):
     for sel in selectors:
@@ -376,7 +363,6 @@ async def first_visible(page, selectors, timeout=8000):
         except Exception:
             continue
     return None
-
 
 def proxy_cfg(p):
     if not p:
@@ -389,7 +375,6 @@ def proxy_cfg(p):
         cfg["username"] = u.username
         cfg["password"] = u.password or ""
     return cfg
-
 
 class SiteAdapter:
     def __init__(self, acc):
@@ -514,12 +499,10 @@ class SiteAdapter:
         finally:
             await p.close()
 
-
 # ---------------- воркер ----------------
 def in_work_hours():
     a, b = (int(x) for x in WORK_HOURS.split("-"))
     return a <= time.localtime().tm_hour < b
-
 
 async def account_loop(acc_id, stop, notify=None):
     while not stop.is_set():
@@ -586,14 +569,12 @@ async def account_loop(acc_id, stop, notify=None):
                     await notify(f"⚠️ #{acc_id}: {msg[:200]}")
                 await asyncio.sleep(120)
 
-
 # ---------------- телеграм ----------------
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 router = Router()
 TASKS = {}
 STOPS = {}
 SITE_TITLES = {"leboard": "Leboard.ru"}
-
 
 async def resolve_owner_tg(user_id=0):
     global OWNER_TG
@@ -609,7 +590,6 @@ async def resolve_owner_tg(user_id=0):
             continue
     return OWNER_TG
 
-
 def menu():
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Аккаунт", callback_data="acc:add")
@@ -622,13 +602,11 @@ def menu():
     kb.adjust(2)
     return kb.as_markup()
 
-
 def notify_for(user_id):
     async def notify(text):
         with contextlib.suppress(Exception):
             await bot.send_message(user_id, text)
     return notify
-
 
 class AddAcc(StatesGroup):
     site = State()
@@ -636,11 +614,9 @@ class AddAcc(StatesGroup):
     password = State()
     proxy = State()
 
-
 class AddTgt(StatesGroup):
     site = State()
     data = State()
-
 
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext):
@@ -655,12 +631,10 @@ async def start(m: Message, state: FSMContext):
         "Каждому продавцу одно сообщение, тексты всегда разные.",
         reply_markup=menu())
 
-
 @router.message(Command("cancel"))
 async def cancel(m: Message, state: FSMContext):
     await state.clear()
     await m.answer("Отменено.", reply_markup=menu())
-
 
 @router.callback_query(F.data == "acc:add")
 async def acc_add(c: CallbackQuery, state: FSMContext):
@@ -671,13 +645,11 @@ async def acc_add(c: CallbackQuery, state: FSMContext):
     await state.set_state(AddAcc.site)
     await c.message.edit_text("Площадка:", reply_markup=kb.as_markup())
 
-
 @router.callback_query(F.data.startswith("site:"), AddAcc.site)
 async def acc_site(c: CallbackQuery, state: FSMContext):
     await state.update_data(site=c.data.split(":")[1])
     await state.set_state(AddAcc.login)
     await c.message.edit_text("Логин (почта от аккаунта Leboard):")
-
 
 @router.message(AddAcc.login)
 async def acc_login(m: Message, state: FSMContext):
@@ -687,7 +659,6 @@ async def acc_login(m: Message, state: FSMContext):
     with contextlib.suppress(Exception):
         await m.delete()
 
-
 @router.message(AddAcc.password)
 async def acc_pass(m: Message, state: FSMContext):
     with contextlib.suppress(Exception):
@@ -695,7 +666,6 @@ async def acc_pass(m: Message, state: FSMContext):
     await state.update_data(password=m.text.strip())
     await state.set_state(AddAcc.proxy)
     await m.answer("Прокси вида http://user:pass@host:port или /skip")
-
 
 @router.message(AddAcc.proxy)
 async def acc_proxy(m: Message, state: FSMContext):
@@ -708,7 +678,6 @@ async def acc_proxy(m: Message, state: FSMContext):
     acc_id = await add_account(m.from_user.id, d["site"], d["login"], d["password"], proxy)
     await state.clear()
     await m.answer(f"Аккаунт #{acc_id} добавлен. Жми ▶️ Старт (или жди автостарта).", reply_markup=menu())
-
 
 @router.callback_query(F.data == "acc:list")
 async def acc_list(c: CallbackQuery):
@@ -729,7 +698,6 @@ async def acc_list(c: CallbackQuery):
                    + (" · " + ", ".join(flags) if flags else ""))
     await c.message.edit_text("\n".join(out), reply_markup=menu())
 
-
 @router.callback_query(F.data == "tgt:add")
 async def tgt_add(c: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardBuilder()
@@ -739,7 +707,6 @@ async def tgt_add(c: CallbackQuery, state: FSMContext):
     await state.set_state(AddTgt.site)
     await c.message.edit_text("Площадка для сбора:", reply_markup=kb.as_markup())
 
-
 @router.callback_query(F.data.startswith("tgt:"), AddTgt.site)
 async def tgt_site(c: CallbackQuery, state: FSMContext):
     await state.update_data(site=c.data.split(":")[1])
@@ -748,7 +715,6 @@ async def tgt_site(c: CallbackQuery, state: FSMContext):
         "Пришли ссылку на категорию/город, например:\n"
         "https://leboard.ru/ru/moskva/elektronika\n\n"
         "Можно несколько ссылок в столбик.")
-
 
 @router.message(AddTgt.data)
 async def tgt_data(m: Message, state: FSMContext):
@@ -773,81 +739,4 @@ async def tgt_data(m: Message, state: FSMContext):
     except Exception as e:
         await m.answer(f"Ошибка сбора: {str(e)[:200]}", reply_markup=menu())
         return
-    await m.answer(f"Добавлено новых целей: {total}", reply_markup=menu())
-
-
-def start_workers(owner_id, notify):
-    started = 0
-    for acc in [a for a in asyncio.run_coroutine_threadsafe(accounts_of(owner_id), asyncio.get_event_loop()).result()] if False else []:
-        pass
-    return started
-
-
-@router.callback_query(F.data == "run")
-async def run(c: CallbackQuery):
-    started = 0
-    for a in await accounts_of(c.from_user.id):
-        if a["id"] in TASKS and not TASKS[a["id"]].done():
-            continue
-        stop = asyncio.Event()
-        STOPS[a["id"]] = stop
-        TASKS[a["id"]] = asyncio.create_task(account_loop(a["id"], stop, notify_for(c.from_user.id)))
-        started += 1
-    await c.message.edit_text(f"Запущено аккаунтов: {started}", reply_markup=menu())
-
-
-@router.callback_query(F.data == "stop")
-async def stop(c: CallbackQuery):
-    cnt = 0
-    for ev in STOPS.values():
-        ev.set()
-        cnt += 1
-    TASKS.clear()
-    STOPS.clear()
-    await c.message.edit_text(f"Остановлено: {cnt}", reply_markup=menu())
-
-
-@router.callback_query(F.data == "stats")
-async def stats(c: CallbackQuery):
-    s = await get_stats()
-    await c.message.edit_text(
-        f"Аккаунтов: {s['accounts']}\n"
-        f"Новых целей: {s['targets_new']}\n"
-        f"Отправлено: {s['targets_sent']}\n"
-        f"Ошибок: {s['targets_failed']}\n"
-        f"Всего сообщений: {s['sent_total']}",
-        reply_markup=menu())
-
-
-@router.callback_query(F.data == "retry")
-async def retry(c: CallbackQuery):
-    n = await requeue_failed()
-    await c.message.edit_text(f"Возвращено в очередь: {n}", reply_markup=menu())
-
-
-async def autostart():
-    if not AUTOSTART:
-        return
-    for a in await all_accounts():
-        if a["id"] in TASKS:
-            continue
-        stop = asyncio.Event()
-        STOPS[a["id"]] = stop
-        TASKS[a["id"]] = asyncio.create_task(account_loop(a["id"], stop, notify_for(a["owner_id"])))
-
-
-async def main():
-    await db_init()
-    await resolve_owner_tg()
-    await autostart()
-    logging.info("bot started, OWNER_TG=%s, AUTOSTART=%s", OWNER_TG or "(пусто)", AUTOSTART)
-    dp = Dispatcher(storage=MemoryStorage())
-    dp.include_router(router)
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    try:
-        asyncio.run(main())
-    except (KeyboardInterrupt, SystemExit):
-        pass
+    await m.answer

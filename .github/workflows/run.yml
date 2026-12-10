@@ -25,7 +25,8 @@ jobs:
 
       - name: install
         run: |
-          pip install aiogram aiosqlite cryptography playwright
+          python -m pip install --upgrade pip
+          pip install aiogram==3.13.1 aiosqlite==0.20.0 cryptography==43.0.1 playwright==1.47.0 aiohttp-socks
           playwright install --with-deps chromium
 
       - name: run bot
@@ -36,11 +37,7 @@ jobs:
           OWNER_TG: ${{ secrets.OWNER_TG }}
           FERNET_KEY: ${{ secrets.FERNET_KEY }}
           HEADLESS: "1"
-          AUTOSTART: "1"
-          DAILY_CAP: "20"
-          MIN_DELAY: "90"
-          MAX_DELAY: "240"
-          WORK_HOURS: "9-23"
+          DAILY_CAP: "10000"
         run: python bot.py
 
       - name: save db
@@ -50,4 +47,5 @@ jobs:
           git config user.email "github-actions@users.noreply.github.com"
           git add -f bot.sqlite3 || true
           git commit -m "db $(date -u +%F_%T)" || true
+          git pull --rebase || true
           git push || true

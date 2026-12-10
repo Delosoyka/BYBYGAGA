@@ -19,7 +19,7 @@ from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, Message, FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -425,27 +425,34 @@ class SiteAdapter:
         if self.status_callback: await self.status_callback(f"✅ ИТОГО собрано: {len(rows)}")
         return rows
 
-    async def send(self, target, text):
+    async def send(self, target, text, status_msg=None):
         p = await self.ctx.new_page()
         try:
             await p.goto(target["url"], wait_until="domcontentloaded", timeout=30000)
             await p.wait_for_timeout(2500)
             
             btn = await first_visible(p, self.cfg["chat_btn"], timeout=4000)
-            if not btn: return False
+            if not btn:
+                if status_msg:
+                    await p.screenshot(path="error.png")
+                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдена кнопка чата")
+                return False
                 
             await btn.click()
             await p.wait_for_timeout(2000)
             
             box = await first_visible(p, self.cfg["input"], timeout=4000)
-            if not box: return False
+            if not box:
+                if status_msg:
+                    await p.screenshot(path="error.png")
+                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдено поле ввода")
+                return False
                 
             await box.click()
             await box.fill("")
             await p.keyboard.type(text, delay=20)
             await p.wait_for_timeout(1000)
             
-            # ПРИНУДИТЕЛЬНО РАЗБЛОКИРУЕМ КНОПКУ ОТПРАВКИ
             try:
                 await p.evaluate("""
                     const btn = document.getElementById('submitMessage');
@@ -468,6 +475,10 @@ class SiteAdapter:
                 
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
+
+            if status_msg:
+                await p.screenshot(path="error.png")
+                await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не удалось отправить, скриншот экрана")
                     
             return False
         except Exception:
@@ -528,7 +539,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     text_msg, h = await make_message(t)
                     await update_status(f"⏳ Пишу: {t['title'][:30]}...")
                     
-                    try: ok = await asyncio.wait_for(ad.send(t, text_msg), timeout=30)
+                    try: ok = await asyncio.wait_for(ad.send(t, text_msg, status_msg), timeout=30)
                     except asyncio.TimeoutError:
                         ok = False
                         await update_status("❌ Таймаут отправки (30 сек).")

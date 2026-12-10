@@ -312,6 +312,16 @@ async def first_visible(page, selectors, timeout=5000):
         except Exception: continue
     return None
 
+async def take_error_screenshot(page, status_msg, error_text="Ошибка"):
+    if not status_msg: return
+    try:
+        path = f"error_{int(time.time())}.png"
+        await page.screenshot(path=path)
+        await bot.send_photo(status_msg.chat.id, FSInputFile(path), caption=f"❌ {error_text}")
+        try: os.remove(path)
+        except Exception: pass
+    except Exception: pass
+
 class SiteAdapter:
     def __init__(self, acc, status_callback=None):
         self.acc = acc
@@ -433,10 +443,7 @@ class SiteAdapter:
             
             btn = await first_visible(p, self.cfg["chat_btn"], timeout=4000)
             if not btn:
-                if status_msg:
-                    try: await p.screenshot(path="error.png")
-                    except Exception: pass
-                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдена кнопка чата")
+                await take_error_screenshot(p, status_msg, "Не найдена кнопка чата")
                 return False
                 
             await btn.click()
@@ -444,10 +451,7 @@ class SiteAdapter:
             
             box = await first_visible(p, self.cfg["input"], timeout=4000)
             if not box:
-                if status_msg:
-                    try: await p.screenshot(path="error.png")
-                    except Exception: pass
-                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдено поле ввода")
+                await take_error_screenshot(p, status_msg, "Не найдено поле ввода")
                 return False
                 
             await box.click()
@@ -478,18 +482,10 @@ class SiteAdapter:
             for s in self.cfg["sent_marker"]:
                 if await p.locator(s).count() > 0: return True
 
-            if status_msg:
-                try: await p.screenshot(path="error.png")
-                except Exception: pass
-                await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не удалось отправить, скриншот экрана")
-                    
+            await take_error_screenshot(p, status_msg, "Не удалось отправить (кнопка не сработала)")
             return False
         except Exception as e:
-            if status_msg:
-                try:
-                    await p.screenshot(path="error.png")
-                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption=f"💥 Ошибка: {str(e)[:50]}")
-                except Exception: pass
+            await take_error_screenshot(p, status_msg, f"Ошибка в send: {str(e)[:50]}")
             return False
         finally:
             await p.close()
@@ -531,6 +527,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                         await asyncio.sleep(60)
                         continue
                     except Exception as e:
+                        await take_error_screenshot(ad.page, status_msg, f"Ошибка входа: {str(e)[:50]}")
                         await update_status(f"❌ Ошибка входа: {str(e)[:100]}")
                         await asyncio.sleep(60)
                         continue
@@ -550,6 +547,7 @@ async def account_loop(acc_id, stop, notify_chat_id):
                     try: ok = await asyncio.wait_for(ad.send(t, text_msg, status_msg), timeout=30)
                     except asyncio.TimeoutError:
                         ok = False
+                        await take_error_screenshot(ad.page, status_msg, "Таймаут отправки (30 сек)")
                         await update_status("❌ Таймаут отправки (30 сек).")
                     
                     if ok:

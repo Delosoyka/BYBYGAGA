@@ -434,7 +434,8 @@ class SiteAdapter:
             btn = await first_visible(p, self.cfg["chat_btn"], timeout=4000)
             if not btn:
                 if status_msg:
-                    await p.screenshot(path="error.png")
+                    try: await p.screenshot(path="error.png")
+                    except Exception: pass
                     await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдена кнопка чата")
                 return False
                 
@@ -444,7 +445,8 @@ class SiteAdapter:
             box = await first_visible(p, self.cfg["input"], timeout=4000)
             if not box:
                 if status_msg:
-                    await p.screenshot(path="error.png")
+                    try: await p.screenshot(path="error.png")
+                    except Exception: pass
                     await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не найдено поле ввода")
                 return False
                 
@@ -477,11 +479,17 @@ class SiteAdapter:
                 if await p.locator(s).count() > 0: return True
 
             if status_msg:
-                await p.screenshot(path="error.png")
+                try: await p.screenshot(path="error.png")
+                except Exception: pass
                 await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption="❌ Не удалось отправить, скриншот экрана")
                     
             return False
-        except Exception:
+        except Exception as e:
+            if status_msg:
+                try:
+                    await p.screenshot(path="error.png")
+                    await bot.send_photo(status_msg.chat.id, FSInputFile("error.png"), caption=f"💥 Ошибка: {str(e)[:50]}")
+                except Exception: pass
             return False
         finally:
             await p.close()
